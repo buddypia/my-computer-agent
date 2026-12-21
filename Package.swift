@@ -13,7 +13,7 @@ let package = Package(
         ]),
     ],
     dependencies: [
-        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "0.12.0"),
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
     ],
     targets: [
         // Layer 0: shared value types. No dependencies, no I/O.
