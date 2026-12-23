@@ -102,11 +102,11 @@ public struct RoutingPolicy: Codable, Sendable {
                 ModelRef(provider: "gemini", model: RoutingPolicy.currentGeminiModel, reasoningLevel: .minimal),
             ],
             .answer: [
-                ModelRef(provider: "anthropic", model: "claude-sonnet-4-5"),
+                ModelRef(provider: "anthropic", model: RoutingPolicy.currentAnthropicModel),
                 ModelRef(provider: "openai-compatible", model: "gpt-5.1"),
             ],
             .vision: [
-                ModelRef(provider: "anthropic", model: "claude-sonnet-4-5"),
+                ModelRef(provider: "anthropic", model: RoutingPolicy.currentAnthropicModel),
                 ModelRef(provider: "openai-compatible", model: "gpt-5.1"),
             ],
         ],
@@ -140,15 +140,38 @@ public struct RoutingPolicy: Codable, Sendable {
         "gemini-2.0-flash-lite",
     ]
 
+    /// The Claude model used when Gemini cannot answer, and the one a saved
+    /// route is moved to when its model is retired.
+    ///
+    /// Not 5.6: it always thinks, inside `maxOutputTokens`, and can pause a
+    /// stream for up to 30 s, which is `HTTPStreaming`'s idle timeout. 5.5
+    /// answers without thinking when, as here, no reasoning level is set.
+    public static let currentAnthropicModel = "claude-sonnet-5-5"
+
+    /// Claude IDs that were this app's default and that the Claude API no
+    /// longer serves (retired 2026-11-30): every request to them is a 404, so a
+    /// fallback pinned to one fails exactly when it is needed.
+    /// https://platform.claude.com/docs/en/about-claude/model-deprecations
+    public static let retiredAnthropicModels: Set<String> = [
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-5-20250929",
+    ]
+
     /// This policy with every Gemini route on a legacy model moved to
-    /// `currentGeminiModel`. Reasoning levels and every other provider's
+    /// `currentGeminiModel` and every Claude route on a retired one moved to
+    /// `currentAnthropicModel`. Reasoning levels and every other provider's
     /// routes are kept as they are.
-    public func migratingLegacyGeminiModels() -> RoutingPolicy {
+    public func migratingLegacyModels() -> RoutingPolicy {
         func migrate(_ ref: ModelRef) -> ModelRef {
-            guard ref.provider == "gemini",
-                  Self.legacyGeminiModels.contains(ref.model.lowercased()) else { return ref }
             var migrated = ref
-            migrated.model = Self.currentGeminiModel
+            switch ref.provider {
+            case "gemini" where Self.legacyGeminiModels.contains(ref.model.lowercased()):
+                migrated.model = Self.currentGeminiModel
+            case "anthropic" where Self.retiredAnthropicModels.contains(ref.model.lowercased()):
+                migrated.model = Self.currentAnthropicModel
+            default:
+                break
+            }
             return migrated
         }
         var policy = self
@@ -326,7 +349,7 @@ public struct AgentConfiguration: Codable, Sendable {
             try container.decodeIfPresent(T.self, forKey: key) ?? `default`
         }
 
-        routing = try value(.routing, fallback.routing).migratingLegacyGeminiModels()
+        routing = try value(.routing, fallback.routing).migratingLegacyModels()
         minSecondsBetweenProactiveAlerts = try value(
             .minSecondsBetweenProactiveAlerts, fallback.minSecondsBetweenProactiveAlerts)
         typingPauseSeconds = try value(.typingPauseSeconds, fallback.typingPauseSeconds)

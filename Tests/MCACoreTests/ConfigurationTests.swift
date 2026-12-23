@@ -194,6 +194,38 @@ struct RoutingPolicyTests {
             provider: "gemini", model: "gemini-4-hydrogen", reasoningLevel: .minimal))
     }
 
+    /// The fallbacks are written to config.json with everything else, so a
+    /// retired Claude ID stays pinned there after the default moves on.
+    @Test("a saved fallback on a retired Claude model moves to the current one")
+    func retiredAnthropicModelsAreMigrated() throws {
+        var old = AgentConfiguration()
+        old.routing.fallbacks[.answer] = [
+            ModelRef(provider: "anthropic", model: "claude-sonnet-4-5"),
+            ModelRef(provider: "anthropic", model: "claude-opus-4-8"),
+            ModelRef(provider: "openai-compatible", model: "claude-sonnet-4-5"),
+        ]
+        let data = try JSONEncoder().encode(old)
+
+        let decoded = try JSONDecoder().decode(AgentConfiguration.self, from: data)
+
+        #expect(decoded.routing.fallbacks[.answer]?.map(\.model) == [
+            RoutingPolicy.currentAnthropicModel,
+            "claude-opus-4-8",
+            // A proxy may still serve the name; only Anthropic's own API retired it.
+            "claude-sonnet-4-5",
+        ])
+    }
+
+    @Test("no default route names a model that is legacy or retired")
+    func defaultsNameNoRetiredModel() {
+        let policy = RoutingPolicy.default
+        let refs = Array(policy.routes.values) + policy.fallbacks.values.flatMap { $0 }
+        for ref in refs {
+            #expect(!RoutingPolicy.legacyGeminiModels.contains(ref.model))
+            #expect(!RoutingPolicy.retiredAnthropicModels.contains(ref.model))
+        }
+    }
+
     @Test("a model the user picked that is not legacy is left alone")
     func nonLegacyModelsAreKept() throws {
         var custom = AgentConfiguration()

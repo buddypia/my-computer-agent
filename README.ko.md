@@ -246,6 +246,7 @@ MyComputerAgent는 철저한 **제로 트러스트, 로컬 우선(Zero-Trust, Lo
 - **실시간 개인정보 및 토큰 마스킹**: 모델로 전송되는 모든 UI 요소 텍스트는 정규식 새니타이저를 거쳐 API 키, 베어러 토큰, 카드 번호 등이 자동으로 마스킹 처리됩니다.
 - **자가 감시 루프 방지**: 코파일럿 자체의 PID 및 윈도우(HUD, 채팅 창)는 `sharingType = .none`으로 보호되어 화면 제어 및 OCR 과정에서 자기 자신을 재귀 인식하거나 응답을 환각하는 루프를 차단합니다.
 - **앱 시작 시 마이크 완전 차단**: 앱 실행 시점에는 마이크가 완전히 꺼져 있습니다. 사용자가 명시적으로 음성 대화(⌃⌥V)를 시작할 때만 열리며 세션 종료 즉시 닫힙니다.
+- **GUI 판정 때 밖으로 보내는 데이터**: TypeSafe 키가 있고 로컬 EmbeddingGemma 모델을 설정하지 않았으면 GUI 판정에 TypeSafe Jev를 씁니다. Cloudflare Workers AI(Clef)는 `MCA_SYSTEM_ONE=clef`(또는 `clef-flash`)로 직접 켰을 때만 쓰며, 이때 요청 글, 맨 앞 앱의 이름, 화면의 후보(라벨과 좌표)가 Cloudflare로 전송되고, 글만으로 부족하면 선택한 창이나 디스플레이의 스크린샷(긴 변 768px)도 함께 전송됩니다. 둘 다 없으면 이 Mac 안에서 판정합니다.
 - **표준 입출력(stdio) 기반 MCP 서버**: 외부 AI 에이전트(Claude Code, Codex 등) 연동용 MCP 서버는 로컬 표준 입출력 파이프로만 통신하며 로컬 네트워크 포트를 외부에 노출하지 않습니다.
 
 ---
@@ -256,7 +257,7 @@ MyComputerAgent는 철저한 **제로 트러스트, 로컬 우선(Zero-Trust, Lo
 swift test
 ```
 
-**총 48개 스위트, 354개**의 단위 및 통합 테스트 포함:
+단위 및 통합 테스트 포함:
 
 - **Executor 계약 테스트**: 모의 객체(Mock)와 실제 프로바이더(Gemini, Anthropic, Apple)가 동일한 규격을 준수하는지 검증.
 - **와이어 포맷 검증**: 각 프로바이더의 요청 인코딩(Gemini의 thinkingLevel, Anthropic의 tool_use, OpenAI 파라미터 등)을 네트워크 없이 검증.

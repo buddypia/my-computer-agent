@@ -288,7 +288,7 @@ MyComputerAgent は、徹底した**ゼロトラスト・ローカルファー�
 swift test
 ```
 
-**全48スイート、354件**のテストを収録：
+次のテストを収録：
 
 - **Executor コントラクトテスト**: 偽装モックと実機プロバイダ（Gemini、Anthropic、Apple）が同一の検証基準を満たしているかを検証。
 - **ワイヤーフォーマット検証**: 各プロバイダのリクエストペイロード（GeminiのthinkingLevel、Anthropicのtool_use、OpenAI形式など）を厳密にチェック。
