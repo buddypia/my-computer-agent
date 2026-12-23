@@ -112,9 +112,12 @@ This section defines the requested end state; it is not a claim that the current
 implementation provides it. The dual-system loop above remains an implementation
 detail. A task must produce a useful result, not only an actuator trace.
 
-### Original Request
+### Goal
 
-このプロジェクトはAIが画面をみながら状況や判断を自動的に行うエージェントにするつもり。例えば、MTG(ZoomやGoogle Meet)などで画面共有したらその内容に基づいて自動的に何かをする（破壊的な処理ならユーザーにチャットUIで承認依頼）するComptuer Use的に動かしたい。他の例はFirefoxなどブラウザー上でx.comのTwttier内容を共有しながらチャットでビューが5K以上のデータをスクロールしながら探してって言ったら画面を操作して要求を満たすことのできるプログラムにしたい
+An agent that watches the screen and acts on what it sees: for example, taking
+notes from material shared in a meeting, or scrolling a page in the browser to
+find posts that match a condition given in chat. Destructive actions ask for
+approval in the chat first.
 
 ### Current implementation evidence (2026-10-01, base e9b9d7f)
 

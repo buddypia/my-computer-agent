@@ -1,7 +1,7 @@
 # E2E Test Infra: Dual-Track Offline & Fallback Autonomous Loop
 
 ## 1. Test Philosophy & Architecture
-- **Requirement-Driven & Opaque-Box**: All test specifications are derived directly from `ORIGINAL_REQUEST.md` (R1–R4), `PROJECT.md` (Features 1–8), and user acceptance criteria. Tests interact strictly through the public interfaces of `TwoTierAutonomousLoopCoordinator`, `TypeSafeDecisionEngine`, and `DefaultSubgoalPlanner`, without relying on private implementation details.
+- **Requirement-Driven & Opaque-Box**: All test specifications are derived from the requirements (R1–R4), Features 1–8 and the acceptance criteria. Tests interact strictly through the public interfaces of `TwoTierAutonomousLoopCoordinator`, `TypeSafeDecisionEngine`, and `DefaultSubgoalPlanner`, without relying on private implementation details.
 - **Zero-Network In-Memory Mock Harness**: Real-time macOS accessibility (`AXUIElement`) and `CGEvent` synthesis require window server privileges and network access for cloud Jev. The test suite operates entirely in-memory using deterministic mock primitives (`MockTypeSafeEvaluator`, `MockPlanningLLM`, `MockUIInspector`, `MockEventSynthesizer`), guaranteeing reproducibility and sub-second test runs in CI and `Scripts/gate.sh`.
 - **Progressive Testability & Defect Isolation**: Tests isolate failure modes across the two tiers (System 2 Subgoal Planner and System 1 Decision Engine), state diff verification (`UIStateDiff`), and safety guardrails (`TwoFactorLoopDetector`).
 
@@ -34,7 +34,7 @@ The test suite enforces a **Dual-Track** validation model to guarantee that the 
 
 | Tier | Category | Scope & Objective | Target Count |
 |:---:|:---|:---|:---:|
-| **Tier 1** | **Feature Coverage** | Dedicated verification of Features 1–8 from `PROJECT.md` (>= 5 test cases per feature). | **40** |
+| **Tier 1** | **Feature Coverage** | Dedicated verification of Features 1–8 (>= 5 test cases per feature). | **40** |
 | **Tier 2** | **Boundary & Corner Cases** | Edge conditions: empty candidates, 1x1 candidates, extreme scroll deltas, unkeyed Jev network failure, zero maxSteps, float confidence boundary, large candidate sets. | **8** |
 | **Tier 3** | **Cross-Feature Combinations** | Multi-feature interactions: stagnant scroll + low confidence + heuristic replan; network failover + coordinate fallback; multi-subgoal escalation resets. | **5** |
 | **Tier 4** | **Real-World Application Scenarios** | End-to-end simulated user workflows: unkeyed feed scrolling, multi-field form input recovery, search stream exhaustion, settings navigation and toggle. | **4** |

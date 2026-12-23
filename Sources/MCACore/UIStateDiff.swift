@@ -52,7 +52,7 @@ public struct UIStateSnapshot: Sendable, Codable, Equatable, Hashable {
         set { frameHash = newValue }
     }
 
-    // MARK: - Computed Properties for Convenience & PROJECT.md Compatibility
+    // MARK: - Computed Properties for Convenience
 
     /// Number of visible actionable candidates in the snapshot.
     public var candidateCount: Int {
@@ -385,7 +385,6 @@ public struct UIStateDiff: Sendable, Codable, Equatable {
     }
 
     /// True if the layout structure changed (candidates added, removed, or bounds shifted).
-    /// Conforms to PROJECT.md interface contract.
     public var layoutMutated: Bool {
         !addedElements.isEmpty || !removedElements.isEmpty || modifiedElements.contains(where: { $0.isSignificantChange && $0.boundsChanged })
     }
@@ -401,7 +400,6 @@ public struct UIStateDiff: Sendable, Codable, Equatable {
     }
 
     /// True if no meaningful change occurred anywhere in the UI state.
-    /// Conforms to PROJECT.md interface contract.
     public var isStateUnchanged: Bool {
         !hasSignificantChange
     }
