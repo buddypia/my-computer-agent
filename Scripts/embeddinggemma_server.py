@@ -5,8 +5,7 @@ Provides zero-decoding System One decision evaluation (/v1/evaluate) and
 Matryoshka representation embeddings (/v1/embed) using Google DeepMind's
 EmbeddingGemma 2 (270M text backbone).
 
-Inspired by and compatible with clef-doom (clef_doom/embedding.py) and
-personal-knowledge/EmbeddingGemma2/decision_maker_local.py.
+Inspired by and compatible with clef-doom (clef_doom/embedding.py).
 
 Key Specs:
 - Model: google/embeddinggemma-2
