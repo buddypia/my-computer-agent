@@ -560,6 +560,33 @@ struct WireFormatTests {
         #expect(body["reasoning_effort"] as? String == "low")
     }
 
+    /// Without an explicit `none`, GPT-6 Sol reasons at `medium` and Chat
+    /// Completions answers a request that carries tools with a 400.
+    @Test("GPT-6 Sol turns reasoning off whenever tools are sent or no level is set")
+    func openAIReasoningOff() throws {
+        let executor = OpenAICompatibleExecutor(model: "gpt-6-sol", apiKey: "k")
+
+        let withTools = executor.buildBody(Self.request(tools: true, reasoning: .high))
+        #expect(withTools["reasoning_effort"] as? String == "none")
+        #expect(withTools["temperature"] as? Double == 0.3)
+
+        let unset = executor.buildBody(Self.request())
+        #expect(unset["reasoning_effort"] as? String == "none")
+
+        let reasoning = executor.buildBody(Self.request(reasoning: .high))
+        #expect(reasoning["reasoning_effort"] as? String == "high")
+        #expect(reasoning["temperature"] == nil)
+    }
+
+    @Test("reasoning is never set to none on models that reject it")
+    func openAIReasoningOffIsNotSentElsewhere() throws {
+        for model in ["gpt-6.2-sol", "gpt-5.1", "gpt-4o", "qwen3:8b"] {
+            let body = OpenAICompatibleExecutor(model: model, apiKey: "k")
+                .buildBody(Self.request(tools: true))
+            #expect(body["reasoning_effort"] == nil)
+        }
+    }
+
     @Test("Ollama preset needs no key and is marked on-device")
     func ollamaPreset() {
         let executor = OpenAICompatibleExecutor.ollama(model: "qwen3:8b")
