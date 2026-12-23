@@ -145,7 +145,8 @@ public struct RoutingPolicy: Codable, Sendable {
     ///
     /// Not 5.6: it always thinks, inside `maxOutputTokens`, and can pause a
     /// stream for up to 30 s, which is `HTTPStreaming`'s idle timeout. 5.5
-    /// answers without thinking when, as here, no reasoning level is set.
+    /// can be told not to think, which `AnthropicExecutor` does when, as here, no
+    /// reasoning level is set.
     public static let currentAnthropicModel = "claude-sonnet-5-5"
 
     /// Claude IDs that were this app's default and that the Claude API no

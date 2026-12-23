@@ -489,6 +489,23 @@ struct WireFormatTests {
         #expect(body["temperature"] == nil)
     }
 
+    /// Left out, the field means adaptive thinking at `high` on Sonnet 5.5.
+    @Test("Claude Sonnet 5.5 is told not to think when no reasoning level is set")
+    func anthropicSonnet55ThinkingOff() throws {
+        let executor = AnthropicExecutor(model: "claude-sonnet-5-5", apiKey: "k")
+        let unset = try #require(executor.buildBody(Self.request())["thinking"] as? [String: Any])
+        #expect(unset["type"] as? String == "between_tools")
+
+        let high = try #require(
+            executor.buildBody(Self.request(reasoning: .high))["thinking"] as? [String: Any])
+        #expect(high["type"] as? String == "adaptive")
+
+        for model in ["claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-4-6"] {
+            let body = AnthropicExecutor(model: model, apiKey: "k").buildBody(Self.request())
+            #expect(body["thinking"] == nil)
+        }
+    }
+
     @Test("Anthropic omits thinking on models without reasoning capability")
     func anthropicNonReasoningModel() throws {
         let body = AnthropicExecutor(model: "claude-3-5-haiku", apiKey: "k")

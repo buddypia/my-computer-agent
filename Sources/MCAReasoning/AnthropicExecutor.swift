@@ -46,6 +46,15 @@ public struct AnthropicExecutor: LanguageModelExecuting {
         return version >= (4, 7)
     }
 
+    /// Claude Sonnet 5.5 thinks at `high` effort when `thinking` is left out, and
+    /// that thinking spends `max_tokens`. `between_tools` turns it off; every
+    /// other model rejects that value with a 400.
+    /// https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration
+    static func acceptsThinkingBetweenTools(model: String) -> Bool {
+        guard let version = version(of: model) else { return false }
+        return version == (5, 5) && model.lowercased().contains("sonnet")
+    }
+
     /// `(major, minor)` of a Claude model ID, or nil when the name does not
     /// follow either Anthropic naming scheme (a proxy alias, say) — callers
     /// then keep the conservative pre-4.6 wire format.
@@ -478,6 +487,11 @@ public struct AnthropicExecutor: LanguageModelExecuting {
                 // Extended thinking does not accept a modified temperature.
                 body.removeValue(forKey: "temperature")
             }
+        }
+
+        // No level asked for, or `minimal`: answer without thinking.
+        if body["thinking"] == nil, Self.acceptsThinkingBetweenTools(model: model) {
+            body["thinking"] = ["type": "between_tools"]
         }
 
         if !request.tools.isEmpty {
