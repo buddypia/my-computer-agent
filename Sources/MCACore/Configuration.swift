@@ -103,11 +103,11 @@ public struct RoutingPolicy: Codable, Sendable {
             ],
             .answer: [
                 ModelRef(provider: "anthropic", model: RoutingPolicy.currentAnthropicModel),
-                ModelRef(provider: "openai-compatible", model: "gpt-5.1"),
+                ModelRef(provider: "openai-compatible", model: RoutingPolicy.currentOpenAIModel),
             ],
             .vision: [
                 ModelRef(provider: "anthropic", model: RoutingPolicy.currentAnthropicModel),
-                ModelRef(provider: "openai-compatible", model: "gpt-5.1"),
+                ModelRef(provider: "openai-compatible", model: RoutingPolicy.currentOpenAIModel),
             ],
         ],
         maxOutputTokens: [
@@ -157,10 +157,27 @@ public struct RoutingPolicy: Codable, Sendable {
         "claude-sonnet-4-5-20250929",
     ]
 
-    /// This policy with every Gemini route on a legacy model moved to
-    /// `currentGeminiModel` and every Claude route on a retired one moved to
-    /// `currentAnthropicModel`. Reasoning levels and every other provider's
-    /// routes are kept as they are.
+    /// The OpenAI model behind the last fallback, and the one a saved route is
+    /// moved to when its model is retired.
+    ///
+    /// Not `gpt-6.2-sol`, which OpenAI names as the replacement for `gpt-5.1`:
+    /// it takes function tools only on the Responses API, and
+    /// `OpenAICompatibleExecutor` speaks Chat Completions, where an answer
+    /// request always carries tools. `gpt-6-sol` accepts them there when
+    /// `reasoning_effort` is `none`, which the executor sends.
+    /// https://developers.openai.com/api/docs/models/gpt-6-sol
+    public static let currentOpenAIModel = "gpt-6-sol"
+
+    /// OpenAI IDs that were this app's default and that OpenAI shuts down on
+    /// 2027-04-01. https://developers.openai.com/api/docs/deprecations
+    public static let retiredOpenAIModels: Set<String> = [
+        "gpt-5.1",
+        "gpt-5.1-2025-11-13",
+    ]
+
+    /// This policy with every route on a legacy or retired model of Gemini,
+    /// Claude or OpenAI moved to the current one of the same provider.
+    /// Reasoning levels and all other routes are kept as they are.
     public func migratingLegacyModels() -> RoutingPolicy {
         func migrate(_ ref: ModelRef) -> ModelRef {
             var migrated = ref
@@ -169,6 +186,8 @@ public struct RoutingPolicy: Codable, Sendable {
                 migrated.model = Self.currentGeminiModel
             case "anthropic" where Self.retiredAnthropicModels.contains(ref.model.lowercased()):
                 migrated.model = Self.currentAnthropicModel
+            case "openai-compatible" where Self.retiredOpenAIModels.contains(ref.model.lowercased()):
+                migrated.model = Self.currentOpenAIModel
             default:
                 break
             }

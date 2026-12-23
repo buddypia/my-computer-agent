@@ -216,6 +216,22 @@ struct RoutingPolicyTests {
         ])
     }
 
+    @Test("a saved fallback on a retired OpenAI model moves to the current one")
+    func retiredOpenAIModelsAreMigrated() throws {
+        var old = AgentConfiguration()
+        old.routing.fallbacks[.vision] = [
+            ModelRef(provider: "openai-compatible", model: "gpt-5.1"),
+            ModelRef(provider: "openai-compatible", model: "gpt-5.5"),
+        ]
+        let data = try JSONEncoder().encode(old)
+
+        let decoded = try JSONDecoder().decode(AgentConfiguration.self, from: data)
+
+        #expect(decoded.routing.fallbacks[.vision]?.map(\.model) == [
+            RoutingPolicy.currentOpenAIModel, "gpt-5.5",
+        ])
+    }
+
     @Test("no default route names a model that is legacy or retired")
     func defaultsNameNoRetiredModel() {
         let policy = RoutingPolicy.default
@@ -223,6 +239,7 @@ struct RoutingPolicyTests {
         for ref in refs {
             #expect(!RoutingPolicy.legacyGeminiModels.contains(ref.model))
             #expect(!RoutingPolicy.retiredAnthropicModels.contains(ref.model))
+            #expect(!RoutingPolicy.retiredOpenAIModels.contains(ref.model))
         }
     }
 
