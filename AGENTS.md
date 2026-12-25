@@ -114,3 +114,5 @@ triage・routing・offline fallback（`TypeSafeDecisionEngine` / `RequestRoute`�
 - 依存の追加は `Package.swift` のレイヤ順（Core → Sensing → Perception → Memory
   → Reasoning → Realtime → Interop → Presentation）を壊さないこと。
 - 秘密情報をリポジトリに書かない。`SecretStore` 経由で Keychain に置く。
+- 文書は英語版を正とする。`README.ja.md` / `README.ko.md` は概要だけにし、`docs/manual/MANUAL.ja.md` / `MANUAL.ko.md` は
+  リリース時にまとめて訳す。外部へ送るデータと `SECURITY*.md` は、変更と同じ PR で 3 言語とも直す。

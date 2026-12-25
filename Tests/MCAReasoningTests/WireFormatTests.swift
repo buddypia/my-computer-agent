@@ -489,6 +489,23 @@ struct WireFormatTests {
         #expect(body["temperature"] == nil)
     }
 
+    /// Left out, the field means adaptive thinking at `high` on Sonnet 5.5.
+    @Test("Claude Sonnet 5.5 is told not to think when no reasoning level is set")
+    func anthropicSonnet55ThinkingOff() throws {
+        let executor = AnthropicExecutor(model: "claude-sonnet-5-5", apiKey: "k")
+        let unset = try #require(executor.buildBody(Self.request())["thinking"] as? [String: Any])
+        #expect(unset["type"] as? String == "between_tools")
+
+        let high = try #require(
+            executor.buildBody(Self.request(reasoning: .high))["thinking"] as? [String: Any])
+        #expect(high["type"] as? String == "adaptive")
+
+        for model in ["claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-4-6"] {
+            let body = AnthropicExecutor(model: model, apiKey: "k").buildBody(Self.request())
+            #expect(body["thinking"] == nil)
+        }
+    }
+
     @Test("Anthropic omits thinking on models without reasoning capability")
     func anthropicNonReasoningModel() throws {
         let body = AnthropicExecutor(model: "claude-3-5-haiku", apiKey: "k")
@@ -558,6 +575,33 @@ struct WireFormatTests {
         let body = OpenAICompatibleExecutor(model: "o3-mini", apiKey: "k")
             .buildBody(Self.request(reasoning: .minimal))
         #expect(body["reasoning_effort"] as? String == "low")
+    }
+
+    /// Without an explicit `none`, GPT-6 Sol reasons at `medium` and Chat
+    /// Completions answers a request that carries tools with a 400.
+    @Test("GPT-6 Sol turns reasoning off whenever tools are sent or no level is set")
+    func openAIReasoningOff() throws {
+        let executor = OpenAICompatibleExecutor(model: "gpt-6-sol", apiKey: "k")
+
+        let withTools = executor.buildBody(Self.request(tools: true, reasoning: .high))
+        #expect(withTools["reasoning_effort"] as? String == "none")
+        #expect(withTools["temperature"] as? Double == 0.3)
+
+        let unset = executor.buildBody(Self.request())
+        #expect(unset["reasoning_effort"] as? String == "none")
+
+        let reasoning = executor.buildBody(Self.request(reasoning: .high))
+        #expect(reasoning["reasoning_effort"] as? String == "high")
+        #expect(reasoning["temperature"] == nil)
+    }
+
+    @Test("reasoning is never set to none on models that reject it")
+    func openAIReasoningOffIsNotSentElsewhere() throws {
+        for model in ["gpt-6.2-sol", "gpt-5.1", "gpt-4o", "qwen3:8b"] {
+            let body = OpenAICompatibleExecutor(model: model, apiKey: "k")
+                .buildBody(Self.request(tools: true))
+            #expect(body["reasoning_effort"] == nil)
+        }
     }
 
     @Test("Ollama preset needs no key and is marked on-device")

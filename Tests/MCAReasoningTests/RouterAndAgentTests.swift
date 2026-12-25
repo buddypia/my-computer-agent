@@ -398,6 +398,8 @@ struct ErrorClassificationTests {
         #expect(LanguageModelError.http(status: 500, body: "").isRetryable)
         #expect(LanguageModelError.http(status: 503, body: "").isRetryable)
         #expect(LanguageModelError.http(status: 429, body: "").isRetryable)
+        // A retired model: the next route in the chain names a different one.
+        #expect(LanguageModelError.http(status: 404, body: "").isRetryable)
         #expect(LanguageModelError.transport("timeout").isRetryable)
         #expect(LanguageModelError.unsupportedInput("language").isRetryable)
         #expect(!LanguageModelError.unsupportedInput("language").description.contains("Network"))

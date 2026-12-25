@@ -487,6 +487,7 @@ MyComputerAgent is built on a strict **Zero-Trust, Local-First** security and pr
 - **Self-Inspection Guard**: The agent refuses to inspect its own PID or windows (`sharingType = .none`), preventing UI recursion or hallucination loops.
 - **Microphone Off at Launch**: The microphone is never open at startup. It opens only during explicit voice sessions (⌃⌥V) and closes immediately when finished.
 - **On-Device By Default**: All audio and screen observation paths transcribe locally on-device by default (`SpeechAnalyzer` / Vision OCR); data is never transmitted to cloud models without explicit user interaction.
+- **What GUI decisions send out**: With a TypeSafe key stored and no local EmbeddingGemma model configured, GUI decisions use TypeSafe Jev. Cloudflare Workers AI (Clef) is opt-in through `MCA_SYSTEM_ONE=clef` (or `clef-flash`): it sends the request text, the front app's name and the on-screen candidates (labels and coordinates) to Cloudflare, and adds a screenshot of the selected window or the display, scaled to 768 px, when text alone is not enough. With neither, decisions stay on this Mac.
 - **Stdio-Only MCP Server**: The MCP server runs over standard I/O (stdio) for local tools; it never opens unauthenticated network ports on your machine.
 
 ---

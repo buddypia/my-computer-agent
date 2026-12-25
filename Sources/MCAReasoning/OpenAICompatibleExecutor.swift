@@ -18,8 +18,18 @@ public struct OpenAICompatibleExecutor: LanguageModelExecuting {
     public static func supportsReasoning(model: String) -> Bool {
         let lower = model.lowercased()
         return lower.hasPrefix("o1") || lower.hasPrefix("o3")
-            || lower.contains("gpt-5") || lower.contains("deepseek-r1")
-            || lower.contains("reasoning")
+            || lower.contains("gpt-5") || lower.contains("gpt-6")
+            || lower.contains("deepseek-r1") || lower.contains("reasoning")
+    }
+
+    /// GPT-6 Sol and Luna reason at `medium` unless told otherwise, and while
+    /// they reason Chat Completions refuses function tools. They are the GPT-6
+    /// models that accept `none`; later ones (6.1, 6.2) reject it and need the
+    /// Responses API for tools.
+    /// https://developers.openai.com/api/docs/models/gpt-6-sol
+    static func acceptsReasoningOff(model: String) -> Bool {
+        let lower = model.lowercased()
+        return lower.hasPrefix("gpt-6-sol") || lower.hasPrefix("gpt-6-luna")
     }
 
     public init(
@@ -210,6 +220,14 @@ public struct OpenAICompatibleExecutor: LanguageModelExecuting {
         }
         if capabilities.contains(.reasoning), let level = request.options.reasoningLevel {
             body["reasoning_effort"] = level == .minimal ? "low" : level.rawValue
+        }
+        if Self.acceptsReasoningOff(model: model) {
+            if body["reasoning_effort"] == nil || !request.tools.isEmpty {
+                body["reasoning_effort"] = "none"
+            } else {
+                // Sampling parameters are accepted only while reasoning is off.
+                body.removeValue(forKey: "temperature")
+            }
         }
         if let schema = request.options.responseSchema,
            let object = try? JSONSerialization.jsonObject(with: schema) {

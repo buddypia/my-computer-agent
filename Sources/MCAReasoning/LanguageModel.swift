@@ -219,6 +219,8 @@ public enum LanguageModelError: Error, CustomStringConvertible {
             return "Model does not support \(what)"
         case .transport(let message):
             return "Network error: \(message)"
+        case .http(404, let body):
+            return "Model not found, it may have been retired (HTTP 404): \(body.prefix(500))"
         case .http(let status, let body):
             return "HTTP \(status): \(body.prefix(500))"
         case .decoding(let message):
@@ -237,6 +239,9 @@ public enum LanguageModelError: Error, CustomStringConvertible {
         case .transport, .unsupportedInput: return true
         case .http(let status, let body):
             if status >= 500 || status == 429 { return true }
+            // The provider no longer serves this model. The next route names
+            // another one, and it is there for exactly this.
+            if status == 404 { return true }
             if status == 400 && (body.localizedCaseInsensitiveContains("thinking") || body.localizedCaseInsensitiveContains("reasoning")) {
                 return true
             }
