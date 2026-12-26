@@ -18,21 +18,22 @@ import OSLog
 ///    device. Setting `kAudioOutputUnitProperty_CurrentDevice` returns `noErr`
 ///    and the engine then silently keeps reading the default input. We attach
 ///    an IOProc to the aggregate device directly instead.
-/// 2. The aggregate needs a real output device as its main sub-device, with the
-///    tap listed as a sub-tap and `TapAutoStart` enabled.
+/// 2. The aggregate holds the tap and no device. With an output device in it the
+///    sound arrives at that device's pace while still claiming the tap's rate —
+///    AirPods slow down as soon as their microphone is in use, and everybody
+///    talks at double speed — and a headset's own microphone comes before the
+///    tap in the buffers. `TapAutoStart` stays off: with it nothing arrives, not
+///    even silence, until somebody plays something.
 /// 3. The TCC prompt (`NSAudioCaptureUsageDescription`) is only raised on the
 ///    first `AudioHardwareCreateProcessTap` call *from a signed binary*. An
 ///    unsigned build fails without ever prompting.
 public final class SystemAudioTap: @unchecked Sendable {
     public enum TapError: Error, CustomStringConvertible {
-        case noDefaultOutputDevice
         case osStatus(String, OSStatus)
         case unsupportedFormat
 
         public var description: String {
             switch self {
-            case .noDefaultOutputDevice:
-                return "No default system output device"
             case .osStatus(let op, let code):
                 return "\(op) failed with OSStatus \(code)\(Self.hint(for: code))"
             case .unsupportedFormat:
@@ -157,19 +158,11 @@ public final class SystemAudioTap: @unchecked Sendable {
         }
         tapID = tap
 
-        // 2. Build a private aggregate device around a real output device.
-        let outputUID = try defaultOutputDeviceUID()
-        let aggregateUID = UUID().uuidString
+        // 2. Build a private aggregate device around the tap.
         let composition: [String: Any] = [
             kAudioAggregateDeviceNameKey: "MyComputerAgent Aggregate",
-            kAudioAggregateDeviceUIDKey: aggregateUID,
-            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceSubDeviceListKey: [
-                [kAudioSubDeviceUIDKey: outputUID]
-            ],
             kAudioAggregateDeviceTapListKey: [
                 [
                     kAudioSubTapDriftCompensationKey: true,
@@ -268,32 +261,6 @@ public final class SystemAudioTap: @unchecked Sendable {
     }
 
     // MARK: - CoreAudio property helpers
-
-    private func defaultOutputDeviceUID() throws -> String {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
-
-        var deviceID = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        let status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID)
-        guard status == noErr, deviceID != kAudioObjectUnknown else {
-            throw TapError.noDefaultOutputDevice
-        }
-
-        address.mSelector = kAudioDevicePropertyDeviceUID
-        var uid: CFString = "" as CFString
-        var uidSize = UInt32(MemoryLayout<CFString>.size)
-        let uidStatus = withUnsafeMutablePointer(to: &uid) { ptr in
-            AudioObjectGetPropertyData(deviceID, &address, 0, nil, &uidSize, ptr)
-        }
-        guard uidStatus == noErr else {
-            throw TapError.osStatus("kAudioDevicePropertyDeviceUID", uidStatus)
-        }
-        return uid as String
-    }
 
     private func tapStreamFormat() throws -> AudioStreamBasicDescription {
         var address = AudioObjectPropertyAddress(

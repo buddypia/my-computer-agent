@@ -289,7 +289,7 @@ struct RoutingPolicy: Codable {
 CoreAudio process tap（macOS 14.2+）には文書化されていない罠がある:
 
 1. **`AVAudioEngine` は CATap ベースの aggregate device に向けられない。** `kAudioOutputUnitProperty_CurrentDevice` の設定は `noErr` を返すが、エンジンは黙ってデフォルト入力を読み続ける。→ **`AudioDeviceCreateIOProcIDWithBlock` を aggregate device に直接使う**こと。
-2. aggregate device には実在の出力デバイスを main sub-device として持たせ、tap を sub-tap として付け、`kAudioAggregateDeviceTapAutoStartKey: true` を指定する。
+2. aggregate device には tap だけを入れ、実在の出力デバイスも `kAudioAggregateDeviceTapAutoStartKey` も入れない（2026-12-26 の実測で訂正）。出力デバイスを入れると、AirPods のマイク使用時などに届く音がそのデバイスの周波数に変わるのに形式は 48 kHz のままになり、入力を持つヘッドセットでは tap より先にそのマイクが並ぶ。`TapAutoStart` を付けると、誰かが音を出すまで無音すら届かない。
 3. TCC プロンプト（`NSAudioCaptureUsageDescription`）は**署名済みバイナリでの最初の `AudioHardwareCreateProcessTap` 呼び出し**でのみ出る。未署名だと出ずに失敗する。
 4. `CATapDescription(stereoGlobalTapButExcludeProcesses:)` は `exclusive = true` を自動設定する。「これら以外を全部 tap」の意味であり、排他ロックの指定ではない。
 
