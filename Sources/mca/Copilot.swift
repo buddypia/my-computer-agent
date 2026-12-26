@@ -166,9 +166,33 @@ final class Copilot {
     private lazy var agentCursor = AgentCursorOverlay(
         isAgentBusy: { [weak self] in
             guard let self else { return false }
-            return self.hudState.isStreaming || self.activeAutonomousTask != nil
+            return self.hudState.isStreaming || self.activeAutonomousTask != nil || self.screenOperator.isWorking
         },
+        // The operator's pill has a stop button of its own.
+        isStopShownElsewhere: { [weak self] in self?.screenOperator.isOpen == true },
         onStop: { [weak self] in self?.cancelActiveTask() })
+    /// Who the user talks to: sees the screen, answers about it and operates it.
+    private lazy var screenOperator: OperatorController = .init(environment: .init(
+        makeEngine: { [weak self] in self.flatMap { OperatorEngine.available(from: $0.router) } },
+        actsWithoutAsking: { [weak self] in self?.configuration.autoApproveActions == true },
+        isInMeeting: { [weak self] in self?.meetings.since != nil },
+        borrowMicrophone: { [weak self] in await self?.lendMicrophone() },
+        returnMicrophone: { [weak self] in await self?.takeBackMicrophone() },
+        makeWay: { [weak self] point in await self?.meetings.makeWay(for: point) },
+        openSettings: { [weak self] tab in self?.openSettings(tab: tab) }))
+    /// Listens to meetings, and helps in them.
+    private lazy var meetings: MeetingController = .init(environment: .init(
+        makeEngine: { [weak self] in self.flatMap { OperatorEngine.available(from: $0.router) } },
+        takePicture: { [weak self] in await self?.displayScreenshot(for: .focused).first?.data },
+        borrowMicrophone: { [weak self] in
+            await self?.screenOperator.yieldMicrophone()
+            await self?.lendMicrophone()
+        },
+        returnMicrophone: { [weak self] in await self?.takeBackMicrophone() },
+        openSettings: { [weak self] tab in self?.openSettings(tab: tab) }))
+    /// How many others are listening by themselves. Two engines on one microphone leave
+    /// one of them deaf, so this one stays off while there are any.
+    private var microphoneLoans = 0
     private let voicePreferences = VoicePreferences()
     private let hotKeys = HotKeyCenter()
     private lazy var menuBar = MenuBarController(
@@ -290,6 +314,8 @@ final class Copilot {
         // the HUD and the hot keys dead in the meantime.
         tasks.append(Task { [weak self] in await self?.startScreenSensing() })
         tasks.append(Task { [weak self] in await self?.startAudioSensing() })
+        // So that the first words spoken to the operator are not lost on a cold start.
+        tasks.append(Task(priority: .utility) { await SpeechInput.warmUp() })
 
         log.info("Copilot started")
     }
@@ -428,6 +454,7 @@ final class Copilot {
     func reloadReasoning() {
         decisionEngine = TypeSafeDecisionEngine.live(model: configuration.embeddingGemmaModel)
         startReasoning()
+        screenOperator.settingsChanged()
         log.info("Reasoning reloaded after a credential change")
     }
 
@@ -521,7 +548,13 @@ final class Copilot {
         menuBar.onToggleVisibility = { [weak self] in self?.hudPanel.toggleVisibility() }
         menuBar.onToggleCollapsed = { [weak self] in self?.hudPanel.toggleCollapsed() }
         menuBar.onToggleClickThrough = { [weak self] in self?.hudPanel.toggleClickThrough() }
-        menuBar.onAsk = { [weak self] in self?.focusForInput() }
+        menuBar.onTalk = { [weak self] in self?.talk() }
+        menuBar.onType = { [weak self] in self?.screenOperator.type() }
+        menuBar.onMeeting = { [weak self] in self?.meetings.toggle() }
+        menuBar.isInMeeting = { [weak self] in self?.meetings.since != nil }
+        menuBar.onMeetingNotes = { [weak self] in self?.meetings.showNotes() }
+        menuBar.hasMeetingNotes = { [weak self] in self?.meetings.hasNotes == true }
+        menuBar.onOpenChat = { [weak self] in self?.chatWindow.present() }
         menuBar.onSnipScreen = { [weak self] in self?.snipAndExplainScreen() }
         menuBar.onClearChat = { [weak self] in
             self?.cancelActiveTask()
@@ -543,13 +576,15 @@ final class Copilot {
 
         // Bound by action, not by chord: the chords come from the user's
         // preferences and can be rebound at runtime.
-        hotKeys.setHandler(.ask) { [weak self] in self?.focusForInput() }
+        hotKeys.setHandler(.ask) { [weak self] in self?.screenOperator.type() }
         hotKeys.setHandler(.toggleClickThrough) { [weak self] in
             self?.hudPanel.toggleClickThrough()
         }
         hotKeys.setHandler(.toggleVisibility) { [weak self] in self?.hudPanel.toggleVisibility() }
         hotKeys.setHandler(.toggleCollapse) { [weak self] in self?.hudPanel.toggleCollapsed() }
-        hotKeys.setHandler(.toggleVoice) { [weak self] in self?.toggleVoiceSession() }
+        hotKeys.setHandler(.toggleVoice) { [weak self] in self?.talk() }
+        hotKeys.setHandler(.meeting) { [weak self] in self?.meetings.toggle() }
+        hotKeys.setHandler(.meetingReply) { [weak self] in self?.meetings.reply() }
         hotKeys.setHandler(.pinWatch) { [weak self] in
             Task { await self?.screenWatcher.togglePin() }
         }
@@ -584,16 +619,10 @@ final class Copilot {
         }
     }
 
-    /// Opens the chat, ready to type into.
-    ///
-    /// This is where ⌥Space and "Ask a Question…" now land. They used to open
-    /// whichever surface happened to be around — the panel if it was on the
-    /// desktop, otherwise the menu bar popover — and both are one line at the
-    /// bottom of a card list, with the popover closing the moment the user
-    /// clicks anywhere else. Asking a question is a conversation, so it gets the
-    /// window built for one.
-    private func focusForInput() {
-        chatWindow.present()
+    /// ⌃⌥V. While one of the older voice modes is running, it ends that instead.
+    private func talk() {
+        if hudState.voicePhase == .off { return screenOperator.toggle() }
+        Task { await endVoiceSession() }
     }
 
     /// One-tap "what am I looking at": photographs the screen and asks about it,
@@ -610,7 +639,7 @@ final class Copilot {
             localized(
                 "Explain what's on my screen right now and what I should do next.",
                 "今画面に見えている内容を説明して、次にやるべきことを具体的に教えて。",
-                "지금 화면에 보이는 내용을 설명하고, 다음에 무엇を해야 하는지 구체적으로 알려줘."),
+                "지금 화면에 보이는 내용을 설명하고, 다음에 무엇을 해야 하는지 구체적으로 알려줘."),
             capturingScreen: true)
     }
 
@@ -671,11 +700,8 @@ final class Copilot {
     /// Executes an on-demand prompt preset against the target screen.
     private func executePreset(_ role: WatchRole, target: WatchTarget? = nil) {
         let selected = target ?? hudState.watchTarget
-        if role.id == "builtin.meeting" || role.triggerKind == .meetingFast {
-            Task { [weak self] in
-                await self?.handleMeetingSessionAudio(active: true, targetPID: selected.pinnedWindow?.processID)
-            }
-        }
+        // One answer cannot help in a meeting: it has to be listened to.
+        if role.id == "builtin.meeting" { return meetings.open() }
         chatWindow.present()
         ask(role.oneShotDirective(targetName: selected.subjectName ?? "Focused Window"), capturingScreen: true, target: selected)
     }
@@ -1318,7 +1344,7 @@ final class Copilot {
         let shortcuts = hotKeys.summary
         if !shortcuts.isEmpty { lines.append("  " + shortcuts) }
         lines.append(
-            "  ✨ menu bar item: left click for the panel, right click for commands.")
+            "  ✨ menu bar item: click it for every command.")
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -1406,7 +1432,19 @@ final class Copilot {
         await health.set(.transcription, .disabled)
     }
 
+    private func lendMicrophone() async {
+        microphoneLoans += 1
+        if hudState.voicePhase != .off { await endVoiceSession() }
+        await stopMicrophoneCapture()
+    }
+
+    private func takeBackMicrophone() async {
+        microphoneLoans -= 1
+        if configuration.alwaysListening || meetingSessionAudioActive { await startMicrophone() }
+    }
+
     private func startMicrophone() async {
+        guard microphoneLoans == 0 else { return }
         // Re-entrant: the switch and a voice conversation can both ask for the
         // microphone, and opening a second `AVAudioEngine` on the same device
         // would strand the first one holding the input node.
@@ -2056,8 +2094,7 @@ final class Copilot {
 
         if hudState.voiceMode != mode {
             hudState.voiceMode = mode
-            // Remembered so ⌃⌥V repeats whichever was used last, and so the
-            // choice survives a relaunch: a mode that reset on every launch
+            // Remembered across launches: a mode that reset on every launch
             // would quietly put the microphone back on the network for someone
             // who had deliberately moved it off.
             voicePreferences.mode = mode
@@ -2066,6 +2103,7 @@ final class Copilot {
 
         Task {
             if wasRunning { await endVoiceSession() }
+            await screenOperator.yieldMicrophone()
             switch mode {
             case .realtime: await beginVoiceSession()
             case .dictation: await beginDictationSession()
@@ -2073,18 +2111,12 @@ final class Copilot {
         }
     }
 
-    /// ⌃⌥V. No mode of its own — it repeats whichever was used last, which is
-    /// the only reading that stays true now that the modes are two buttons
-    /// rather than a setting.
-    private func toggleVoiceSession() {
-        pressVoice(hudState.voiceMode)
-    }
-
     /// Turns automatic approval on or off and writes it to config.json.
     func setAutoApproveActions(_ enabled: Bool) {
         hudState.autoApprovesActions = enabled
         guard configuration.autoApproveActions != enabled else { return }
         configuration.autoApproveActions = enabled
+        screenOperator.settingsChanged()
         do {
             try configuration.save()
         } catch {
@@ -2531,19 +2563,19 @@ final class Copilot {
                     body: localized("""
                         \(message)
 
-                        Check the Gemini key in **✨ ▸ Settings ▸ Models & Keys**, then press \
-                        ⌃⌥V to try again.
+                        Check the Gemini key in **✨ ▸ Settings ▸ Models & Keys**, then start it \
+                        again from the ✨ menu.
                         """, """
                         \(message)
 
                         **✨ ▸ 設定 ▸ モデルとキー** で Gemini のキーを確認してから、\
-                        ⌃⌥V でもう一度お試しください。
+                        ✨ のメニューからもう一度始めてください。
                         """,
                         """
                         \(message)
                         
                         **✨ ▸ 설정 ▸ 모델과 키** 에서 Gemini 키를 확인한 뒤 \
-                        ⌃⌥V 로 다시 시도하세요.
+                        ✨ 메뉴에서 다시 시작하세요.
                         """),
                     severity: .error))
                 log.error("Live session failed: \(message, privacy: .public)")
@@ -2557,6 +2589,8 @@ final class Copilot {
         cancelActiveTask()
         for task in tasks { task.cancel() }
         tasks.removeAll()
+        await screenOperator.shutDown()
+        await meetings.shutDown()
         dictationTicker?.cancel()
         dictationTicker = nil
         dictation = nil

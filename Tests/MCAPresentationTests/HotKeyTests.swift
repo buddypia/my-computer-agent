@@ -175,13 +175,13 @@ struct HotKeyCenterTests {
         let center = HotKeyCenter(defaults: try makeDefaults())
         // Bypasses `owner(of:)`, which the UI uses to refuse this — the point
         // is that a duplicate arriving from stored preferences is still caught.
-        center.rebind(.toggleVoice, to: .ask)
+        center.rebind(.ask, to: .toggleVoice)
 
         let duplicated = HotKeyAction.allCases.filter {
             if case .duplicate = center.problems[$0] { return true }
             return false
         }
-        #expect(duplicated == [.toggleVoice])
+        #expect(duplicated == [.ask])
     }
 
     @Test("clearing a shortcut is not reported as a fault")

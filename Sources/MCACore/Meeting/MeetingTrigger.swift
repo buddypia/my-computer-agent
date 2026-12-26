@@ -8,8 +8,8 @@ public struct MeetingTrigger: Sendable {
     static let pauseAfterQuestion: TimeInterval = 0.5
     static let pauseAfterOther: TimeInterval = 1.2
     static let betweenReplies: TimeInterval = 3
-    /// Talking for longer than this is answering, not "はい".
-    static let backchannel: TimeInterval = 1
+    /// Talking for longer than this is answering, not "はい". Counts the silence it takes to tell that it is over.
+    static let backchannel: TimeInterval = 1.6
     /// A suggestion for something said longer ago than this is noise.
     static let staleAfter: TimeInterval = 10
     /// The same words reported again within this are the same words.

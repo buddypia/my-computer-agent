@@ -22,12 +22,16 @@ public actor SpeechListener {
         case ended
         /// How loud it is, 0...1.
         case level(Double)
+        /// No sound arrives any more, not even silence: the device is gone, as when headphones
+        /// are put on. This is the last event.
+        case lost
     }
 
     /// Words whose time lies further than this from any detected voice were made up: out of
     /// silence the recogniser produces a "はい。" that nobody said.
     private static let margin = 0.35
     private static let interval: Duration = .milliseconds(40)
+    private static let patience: Duration = .seconds(2)
     /// Between the recogniser being done and its last words reaching us.
     private static let delivery: Duration = .milliseconds(150)
 
@@ -41,6 +45,7 @@ public actor SpeechListener {
 
     private var tasks: [Task<Void, Never>] = []
     private var residue: [Float] = []
+    private var lastArrival = ContinuousClock.now
     /// Seconds of sound handled so far: the clock the recogniser's time ranges use.
     private var clock = 0.0
     private var voices: [(start: Double, end: Double)] = []
@@ -67,6 +72,7 @@ public actor SpeechListener {
     /// long as the ring buffer holds it.
     public func start() async throws {
         try await transcriber.start()
+        lastArrival = .now
         let results = await transcriber.results
         tasks.append(Task { [weak self] in
             for await chunk in results { await self?.received(chunk) }
@@ -90,7 +96,11 @@ public actor SpeechListener {
 
     private func drain() async {
         let samples = ringBuffer.read(maxFrames: ringBuffer.availableToRead)
-        guard !samples.isEmpty else { return }
+        guard !samples.isEmpty else {
+            if ContinuousClock.now - lastArrival > Self.patience { lose() }
+            return
+        }
+        lastArrival = .now
         residue += samples
         let size = detector.frameSampleCount
         var offset = 0
@@ -117,6 +127,13 @@ public actor SpeechListener {
         continuation.yield(.level(level))
         await transcriber.append(samples: samples, sampleRate: sampleRate)
         if fellSilent { settle(silences) }
+    }
+
+    private func lose() {
+        tasks.forEach { $0.cancel() }
+        tasks = []
+        continuation.yield(.lost)
+        continuation.finish()
     }
 
     /// Off the pump: settling takes a moment, and the sound must keep flowing meanwhile.

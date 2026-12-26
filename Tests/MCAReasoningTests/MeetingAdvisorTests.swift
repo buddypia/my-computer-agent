@@ -130,7 +130,7 @@ struct MeetingAdvisorTests {
             found: "冪等性とは…… ([example.com](https://example.com/a?utm_source=openai))")
         let cards = try await collect(advisor(model).explain(nil, transcript: transcript(), now: now))
         #expect(cards.first?.hasSuffix("（AIの知識・未確認）") == true)
-        #expect(cards.last == "冪等性とは…… (example.com)")
+        #expect(cards.last == "冪等性とは…… ([example.com](https://example.com/a))")
         #expect(model.queries.count == 1)
         let query = model.queries.first ?? ""
         #expect(query.contains("何度しても同じ結果"))

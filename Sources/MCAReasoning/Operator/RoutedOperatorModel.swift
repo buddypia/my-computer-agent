@@ -26,6 +26,8 @@ public struct RoutedOperatorModel: OperatorModel {
         self.executor = executor
     }
 
+    public var provider: String { reference.provider }
+
     public var coordinates: OperatorCoordinateSpace {
         reference.provider == "gemini" ? .normalized1000 : .pixels
     }

@@ -57,8 +57,8 @@ struct MeetingTriggerTests {
         say(&speaking, line(1, "いつ出せますか"), from: 0)
         speaking.speech(by: .me, isActive: true, at: 2.4)
         let during = speaking.next(at: 3.6)
-        speaking.speech(by: .me, isActive: false, at: 4)
-        let after = speaking.next(at: 5)
+        speaking.speech(by: .me, isActive: false, at: 4.4)
+        let after = speaking.next(at: 5.4)
         #expect(during == nil && after == nil)
 
         var transcribed = MeetingTrigger()

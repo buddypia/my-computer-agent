@@ -203,9 +203,9 @@ public final class OperatorPanels {
     private static var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
 }
 
-/// The operator must not be able to press its own buttons: a click it aims at something
+/// The operator must not be able to press the app's own buttons: a click it aims at something
 /// underneath could land on "Send".
-private final class OperatorOverlayPanel: OverlayPanel {
+class OperatorOverlayPanel: OverlayPanel {
     override func sendEvent(_ event: NSEvent) {
         if let source = event.cgEvent?.getIntegerValueField(.eventSourceUserData),
            AgentInputFeedback.isAgentGenerated(userData: source) { return }

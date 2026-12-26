@@ -83,18 +83,12 @@ enum OperateCommand {
         }
     }
 
-    private static func hear(_ recording: URL) async {
+    private static func hear(_ file: URL) async {
         do {
-            let file = try AVAudioFile(forReading: recording)
-            guard let buffer = AVAudioPCMBuffer(
-                pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else { return }
-            try file.read(into: buffer)
-            let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
-            let rate = file.processingFormat.sampleRate
-            let ring = AudioRingBuffer(capacity: Int(rate) * 4)
+            let recording = try Recording(file)
             let starting = stopwatch()
             let listener = SpeechListener(
-                ringBuffer: ring, sampleRate: rate,
+                ringBuffer: recording.sound, sampleRate: recording.sampleRate,
                 transcriber: SpeechAnalyzerTranscriber(locale: Localization.shared.speechLocale))
             try await listener.start()
             starting("ready")
@@ -105,13 +99,9 @@ enum OperateCommand {
                     log("\(event)")
                 }
             }
-            let chunk = Int(rate / 50)
-            let begin = ContinuousClock.now
-            for (index, offset) in stride(from: 0, to: samples.count, by: chunk).enumerated() {
-                _ = samples[offset..<min(offset + chunk, samples.count)].withUnsafeBufferPointer { ring.write($0) }
-                try await Task.sleep(until: begin + .milliseconds(20 * (index + 1)))
-            }
-            try await Task.sleep(for: .seconds(1.5))
+            let playing = Task { await recording.play() }
+            try await Task.sleep(for: .seconds(recording.duration + 1.5))
+            playing.cancel()
             await listener.stop()
             await printing.value
         } catch {

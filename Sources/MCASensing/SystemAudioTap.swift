@@ -245,8 +245,9 @@ public final class SystemAudioTap: @unchecked Sendable {
         log.info("System audio tap started at \(self.sampleRate, privacy: .public) Hz, \(channels) ch")
     }
 
+    /// Also clears up after a start that failed half-way.
     public func stop() throws {
-        guard isRunning else { return }
+        guard isRunning || tapID != kAudioObjectUnknown else { return }
         isRunning = false
 
         if let ioProcID, aggregateID != kAudioObjectUnknown {

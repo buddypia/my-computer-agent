@@ -58,11 +58,20 @@ public actor MeetingAdvisor {
     private let model: any OperatorModel
     private let profile: MeetingProfile
     private let language: Language
+    private let isInPerson: Bool
 
-    public init(model: any OperatorModel, profile: MeetingProfile, language: Language) {
+    /// - Parameter isInPerson: everybody is heard through one microphone, so nobody's lines can be told from the user's.
+    public init(model: any OperatorModel, profile: MeetingProfile, language: Language, isInPerson: Bool = false) {
         self.model = model
         self.profile = profile
         self.language = language
+        self.isInPerson = isInPerson
+    }
+
+    /// Opens the connection, so that the first question does not have to wait for it.
+    public func getReady() async {
+        await model.prepare(OperatorRequest(
+            instructions: MeetingPrompt.card(language), tools: [], items: [.user("The meeting is about to begin.", picture: nil)]))
     }
 
     /// The card's text so far, each element the whole text. Cancelling the consumer cancels the request.
@@ -83,7 +92,7 @@ public actor MeetingAdvisor {
         case .catchUp, .nextQuestions: break
         }
         let material = [
-            profileBlock, Self.block("notes", Self.render(notes)),
+            background, Self.block("notes", Self.render(notes)),
             Self.block("transcript", transcript.tail(seconds: seconds, characters: characters, now: now)), task, tongue,
         ].filter { !$0.isEmpty }.joined(separator: "\n\n")
         let effort: OperatorEffort = if case .revise(_, .deeper) = request { .careful } else { .quick }
@@ -109,7 +118,7 @@ public actor MeetingAdvisor {
         guard !talk.isEmpty else { return nil }
         let excluded = excluding.union(profile.knownTerms)
         let material = [
-            profileBlock, Self.block("excluded", excluded.sorted().joined(separator: ", ")),
+            background, Self.block("excluded", excluded.sorted().joined(separator: ", ")),
             Self.block("transcript", talk),
         ].filter { !$0.isEmpty }.joined(separator: "\n\n")
         struct Answer: Decodable { var term: String; var explanation: String }
@@ -130,26 +139,22 @@ public actor MeetingAdvisor {
         _ term: String?, transcript: MeetingTranscript, now: Date
     ) -> AsyncThrowingStream<String, any Error> {
         let material = [
-            profileBlock, Self.block("transcript", transcript.tail(seconds: 120, characters: 2500, now: now)),
+            background, Self.block("transcript", transcript.tail(seconds: 120, characters: 2500, now: now)),
             term.map { "Explain this term: \($0)" } ?? "Explain the hardest term used just now.",
         ].filter { !$0.isEmpty }.joined(separator: "\n\n")
         let request = OperatorRequest(
             instructions: MeetingPrompt.explain(language), tools: [], items: [.user(material, picture: nil)])
-        let unchecked = language.choose("(From the AI's own knowledge, unchecked)", "（AIの知識・未確認）", "(AI 지식 · 미확인)")
         let nothing = language.choose(
             "No unfamiliar term in the recent talk.", "直近の会話に、説明が必要そうな用語はありません。", "최근 대화에 설명할 만한 용어가 없습니다.")
         return AsyncThrowingStream { continuation in
             let work = Task {
                 do {
-                    let first = try await stream(request) { continuation.yield("\($0)\n\(unchecked)") }
+                    let first = try await stream(request) { continuation.yield(unchecked($0)) }
                     if first.isEmpty {
                         continuation.yield(nothing)
                     } else {
-                        // Only the definition goes to the web, never the talk. It says which sense of the word is meant:
-                        // asked for a bare "サーキットブレーカー", the search explains the stock market's.
-                        let definition = String(first.prefix { !$0.isNewline })
-                        let found = try? await model.search(MeetingPrompt.search(definition, language))
-                        if !Task.isCancelled, let checked = found.flatMap(Self.sourced) { continuation.yield(checked) }
+                        let checked = await check(String(first.prefix { !$0.isNewline }))
+                        if !Task.isCancelled, let checked { continuation.yield(checked) }
                     }
                     continuation.finish()
                 } catch {
@@ -158,6 +163,20 @@ public actor MeetingAdvisor {
             }
             continuation.onTermination = { _ in work.cancel() }
         }
+    }
+
+    /// The same definition after a look at the web, with its source, or nil when none was found.
+    ///
+    /// Only the definition goes there, never the talk. It says which sense of the word is meant: asked for a bare
+    /// "サーキットブレーカー", the search explains the stock market's.
+    public nonisolated func check(_ definition: String) async -> String? {
+        (try? await model.search(MeetingPrompt.search(definition, language))).flatMap(Self.sourced)
+    }
+
+    /// An explanation nobody has checked yet says so.
+    public nonisolated func unchecked(_ explanation: String) -> String {
+        let note = language.choose("(From the AI's own knowledge, unchecked)", "（AIの知識・未確認）", "(AI 지식 · 미확인)")
+        return "\(explanation)\n\(note)"
     }
 
     public func updated(_ notes: MeetingNotes, with lines: [MeetingLine]) async throws -> MeetingNotes {
@@ -233,7 +252,7 @@ public actor MeetingAdvisor {
     }
 
     private func record(_ notes: MeetingNotes, _ talk: String, effort: OperatorEffort) async throws -> MeetingNotes {
-        let material = [profileBlock, Self.block("notes", Self.render(notes)), Self.block("transcript", talk)]
+        let material = [background, Self.block("notes", Self.render(notes)), Self.block("transcript", talk)]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
         var result: MeetingNotes = try await structured(
             OperatorRequest(
@@ -255,13 +274,16 @@ public actor MeetingAdvisor {
         return text.range(of: "[A-Za-z]", options: .regularExpression) != nil ? .english : nil
     }
 
-    private nonisolated var profileBlock: String {
+    private nonisolated var background: String {
         let rows = [
             profile.name.isEmpty ? "" : "The user's name: \(profile.name)",
             profile.about,
             profile.knownTerms.isEmpty ? "" : "Terms they know: \(profile.knownTerms.joined(separator: ", "))",
         ]
-        return Self.block("profile", rows.filter { !$0.isEmpty }.joined(separator: "\n"))
+        return [
+            Self.block("profile", rows.filter { !$0.isEmpty }.joined(separator: "\n")),
+            isInPerson ? MeetingPrompt.inPerson : "",
+        ].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     private static func block(_ tag: String, _ content: String) -> String {
@@ -279,15 +301,14 @@ public actor MeetingAdvisor {
         return (try? encoder.encode(notes)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
-    /// The search's answer with links cut down to their names, or nil when it names no source.
+    /// The search's answer, or nil when it names no source.
     static func sourced(_ answer: String) -> String? {
         let namesSource = answer.range(
             of: #"https?://|出典|参照元|情報源|출처|[Ss]ource|\b[a-z0-9-]+\.(com|org|net|io|jp|dev|kr|ai)\b"#,
             options: .regularExpression) != nil
         guard namesSource else { return nil }
         return answer
-            .replacingOccurrences(of: #"\[([^\]]*)\]\(https?://[^\s)]*\)"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"\?utm_source=[^\s)）]*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[?&]utm_source=[^\s)）&]*(?=[\s)）]|$)"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

@@ -13,7 +13,8 @@ public final class OperatorPillModel {
         case ready
         /// What has been understood so far.
         case hearing(String)
-        case thinking
+        /// Deciding on the next step, and what the work is about.
+        case thinking(String)
         case acting(String)
         /// Stopped before the work was done, and why.
         case paused(String)
@@ -168,10 +169,10 @@ private struct OperatorBar: View {
 
     private var text: String {
         switch model.status {
-        case .preparing(let why), .paused(let why), .acting(let why): why
+        case .preparing(let words), .paused(let words), .acting(let words): words
         case .ready: model.hint
         case .hearing(let words): words.isEmpty ? localized("Listening…", "聞いています…", "듣고 있어요…") : words
-        case .thinking: localized("Thinking…", "考えています…", "생각하는 중…")
+        case .thinking(let words): words.isEmpty ? localized("Thinking…", "考えています…", "생각하는 중…") : words
         }
     }
 }
@@ -222,7 +223,7 @@ private struct LevelBars: View {
     }
 }
 
-private struct RoundButton: View {
+struct RoundButton: View {
     let symbol: String
     let label: String
     var fill: Color?

@@ -329,13 +329,13 @@ struct HUDPresentationTests {
         let menu = NSMenu()
         controller.menuNeedsUpdate(menu)
 
-        let clearItem = menu.items.first { $0.action == #selector(MenuBarController.clearChatAction) }
+        let clearItem = menu.everyItem.first { $0.action == #selector(MenuBarController.clearChatAction) }
         #expect(clearItem != nil)
         #expect(clearItem?.isEnabled == false)
 
         state.append(ChatMessage(role: .user, text: "Hello"))
         controller.menuNeedsUpdate(menu)
-        let updatedClearItem = menu.items.first { $0.action == #selector(MenuBarController.clearChatAction) }
+        let updatedClearItem = menu.everyItem.first { $0.action == #selector(MenuBarController.clearChatAction) }
         #expect(updatedClearItem?.isEnabled == true)
     }
 
@@ -450,7 +450,7 @@ struct HUDPresentationTests {
 
         // 1. Initial off state: prompts to choose screen
         controller.menuNeedsUpdate(menu)
-        let screenItem = menu.items.first { $0.action == screenSelector }
+        let screenItem = menu.everyItem.first { $0.action == screenSelector }
         #expect(screenItem != nil)
         #expect(screenItem?.title.contains("見張り中") == false)
         #expect(screenItem?.title.contains("Watching") == false)
@@ -466,7 +466,7 @@ struct HUDPresentationTests {
         state.watchPhase = .off
         menu.removeAllItems()
         controller.menuNeedsUpdate(menu)
-        let pinnedOffItem = menu.items.first { $0.action == screenSelector }
+        let pinnedOffItem = menu.everyItem.first { $0.action == screenSelector }
         #expect(pinnedOffItem?.title.contains("見守り中") == false && pinnedOffItem?.title.contains("見張り中") == false)
         #expect(pinnedOffItem?.title.contains("対象") == true || pinnedOffItem?.title.contains("Target") == true)
 
@@ -474,7 +474,7 @@ struct HUDPresentationTests {
         state.watchPhase = .watching
         menu.removeAllItems()
         controller.menuNeedsUpdate(menu)
-        let pinnedWatchingItem = menu.items.first { $0.action == screenSelector }
+        let pinnedWatchingItem = menu.everyItem.first { $0.action == screenSelector }
         #expect(pinnedWatchingItem?.title.contains("見守り中") == true || pinnedWatchingItem?.title.contains("見張り中") == true || pinnedWatchingItem?.title.contains("Watching") == true)
         #expect(pinnedWatchingItem?.title.contains("Xcode") == true)
 
@@ -484,7 +484,7 @@ struct HUDPresentationTests {
         ]
         menu.removeAllItems()
         controller.menuNeedsUpdate(menu)
-        let multiWatchingItem = menu.items.first { $0.action == screenSelector }
+        let multiWatchingItem = menu.everyItem.first { $0.action == screenSelector }
         #expect(multiWatchingItem?.title.contains("見守り中") == true || multiWatchingItem?.title.contains("見張り中") == true || multiWatchingItem?.title.contains("Watching") == true)
         #expect(multiWatchingItem?.title.contains("1") == true)
 
@@ -494,9 +494,13 @@ struct HUDPresentationTests {
         ]
         menu.removeAllItems()
         controller.menuNeedsUpdate(menu)
-        let disabledItem = menu.items.first { $0.action == screenSelector }
+        let disabledItem = menu.everyItem.first { $0.action == screenSelector }
         #expect(disabledItem?.title.contains("見守り中") == false && disabledItem?.title.contains("見張り中") == false)
         #expect(disabledItem?.title.contains("無効化") == true || disabledItem?.title.contains("disabled") == true)
     }
 }
 
+private extension NSMenu {
+    /// Its own and those of its submenus.
+    var everyItem: [NSMenuItem] { items.flatMap { [$0] + ($0.submenu?.everyItem ?? []) } }
+}

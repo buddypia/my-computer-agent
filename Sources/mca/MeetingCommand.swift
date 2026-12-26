@@ -1,8 +1,11 @@
-import Foundation
+import AppKit
 import MCACore
+import MCAPerception
+import MCAPresentation
 import MCAReasoning
 
-/// `mca meeting` — runs the meeting assistant on a written transcript.
+/// `mca meeting` — runs the meeting assistant on a written transcript, or on recordings.
+@MainActor
 enum MeetingCommand {
     struct Options {
         /// More than one reuses the connection, as a running meeting does.
@@ -10,6 +13,11 @@ enum MeetingCommand {
         var ask = "reply"
         var picture: String?
         var about = ""
+        /// Recordings: what the user says, and what the Mac plays.
+        var mine: String?
+        var theirs: String?
+        /// Everybody through one microphone.
+        var room: String?
         var keyFromStandardInput = false
 
         init?(_ arguments: [String]) {
@@ -25,22 +33,107 @@ enum MeetingCommand {
                 case "--ask": ask = value
                 case "--picture": picture = value
                 case "--about": about = value
+                case "--me": mine = value
+                case "--them": theirs = value
+                case "--room": room = value
                 default: return nil
                 }
             }
             let known = ["reply", "auto", "terms", "explain", "catchup", "questions", "notes", "minutes"]
-            guard !transcripts.isEmpty, known.contains(ask) || ask.hasPrefix("explain:") else { return nil }
+            guard !transcripts.isEmpty || theirs != nil || room != nil, known.contains(ask) || ask.hasPrefix("explain:") else { return nil }
         }
     }
 
-    static func run(_ arguments: [String]) async {
+    static func run(_ arguments: [String]) {
         guard let options = Options(arguments) else {
-            print("usage: mca meeting --transcript <file> [--ask reply|auto|terms|explain[:<term>]|catchup|questions|notes|minutes] [--picture <jpg>] [--about <text>] [--key-from-stdin]")
+            print("""
+                usage: mca meeting --transcript <file> [--ask reply|auto|terms|explain[:<term>]|catchup|questions|notes|minutes]
+                                   [--picture <jpg>] [--about <text>] [--key-from-stdin]
+                       mca meeting --them <recording> [--me <recording>] [--about <text>] [--key-from-stdin]
+                       mca meeting --room <recording> [--about <text>] [--key-from-stdin]
+                """)
             exit(2)
         }
         let key = options.keyFromStandardInput ? readLine(strippingNewline: true) : nil
-        let credential: @Sendable () -> String? = { key ?? CredentialStore().key(for: "openai-compatible") }
-        let model = OpenAIResponsesSocket(key: credential)
+        let model = OpenAIResponsesSocket { key ?? CredentialStore().key(for: "openai-compatible") }
+        // A meeting lives on the main actor, which has to be free for it.
+        let application = NSApplication.shared
+        application.setActivationPolicy(.prohibited)
+        Task {
+            if options.transcripts.isEmpty { await attend(options, model) } else { await read(options, model) }
+            exit(0)
+        }
+        application.run()
+    }
+
+    /// Goes through a whole meeting, and prints what the panel would show.
+    private static func attend(_ options: Options, _ model: OpenAIResponsesSocket) async {
+        do {
+            func recording(_ path: String?) throws -> Recording? { try path.map { try Recording(URL(filePath: $0)) } }
+            var recordings: [SpeechInput.Source: Recording] = [:]
+            recordings[.speakers] = try recording(options.theirs)
+            recordings[.microphone] = try recording(options.room ?? options.mine)
+            let start = ContinuousClock.now
+            func log(_ text: String) {
+                let elapsed = (ContinuousClock.now - start).components
+                print("[\(elapsed.seconds).\(String(format: "%02d", elapsed.attoseconds / 10_000_000_000_000_000))] \(text)")
+                fflush(stdout)
+            }
+            let panel = MeetingPanelModel()
+            panel.about = options.about
+            panel.isInPerson = options.room != nil
+            panel.language = Localization.shared.speechLanguage ?? .english
+            // Both begin when both can be heard, as they do in a meeting that is already going on.
+            var ready = 0
+            let meeting = Meeting(model: panel, engine: OperatorEngine(model: model, provider: "OpenAI"), environment: .init(
+                listen: { source, locale, _, onEvent in
+                    guard let recording = recordings[source] else { return }
+                    let listener = SpeechListener(
+                        ringBuffer: recording.sound, sampleRate: recording.sampleRate,
+                        transcriber: SpeechAnalyzerTranscriber(locale: locale), silence: Meeting.silence)
+                    try await listener.start()
+                    ready += 1
+                    while ready < recordings.count { try await Task.sleep(for: .milliseconds(20)) }
+                    log("hearing \(source)")
+                    let playing = Task { await recording.play() }
+                    for await event in listener.events { onEvent(event) }
+                    playing.cancel()
+                    await listener.stop()
+                },
+                takePicture: { nil }, borrowMicrophone: {}, returnMicrophone: {}, report: { log("! \($0.text)") }))
+            meeting.begin()
+            var said = 0
+            var cards: [MeetingPanelModel.Card] = []
+            func show() {
+                for line in panel.lines.filter(\.isFinal).sorted(by: { $0.id < $1.id }) where line.id > said {
+                    said = line.id
+                    log("\(line.speaker): \(line.text)")
+                }
+                for card in panel.cards where !cards.contains(card) {
+                    let known = cards.first { $0.id == card.id }
+                    if known == nil { log("\(card.ask) appears, to: \(card.subject)") }
+                    if !card.isWriting || card.text.filter(\.isNewline).count > (known?.text.filter(\.isNewline).count ?? 0) {
+                        log("\(card.ask)\(card.isWriting ? " …" : "")\n\(card.text)")
+                    }
+                }
+                cards = panel.cards
+            }
+            while ready < recordings.count { try await Task.sleep(for: .milliseconds(20)) }
+            let over = ContinuousClock.now + .seconds((recordings.values.map(\.duration).max() ?? 0) + 6)
+            while ContinuousClock.now < over {
+                show()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            log("the end")
+            await meeting.end()
+            show()
+            log("notes\n\(panel.minutes)")
+        } catch {
+            print("cannot attend: \(error)")
+        }
+    }
+
+    private static func read(_ options: Options, _ model: OpenAIResponsesSocket) async {
         var profile = MeetingProfile()
         profile.about = options.about
         let advisor = MeetingAdvisor(model: model, profile: profile, language: LanguagePreference.automatic.resolved())

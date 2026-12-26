@@ -31,14 +31,17 @@ enum MeetingPrompt {
         agree, refuse, promise or give their verdict ("no concerns", "問題ありません", "that is fine") for them. Asked for one, ask \
         about a concrete point from the talk that is worth settling first (a condition, number, owner or risk), or buy a \
         moment. To a request, never say it will be done ("共有します", "対応します", "I'll send it"): say the user will check whether it can \
-        ("共有できるか確認してお返事します"). The first line \
+        ("共有できるか確認してお返事します"). Asked for a fact or figure that nothing here gives, say the user will check it. Only \
+        when asked how the user's own work is going or when they are free do they know it without checking: open that \
+        answer for them ("移行の状況をお伝えします。") and list under it what to cover, in order. The first line \
         is always something to say to "them", never a question about what to say.
 
         A reply card is plain text. It opens with the words the user says, exactly as they would say them: first person, \
         polite spoken style, one line, at most about 60 characters in Japanese. Under it, at most 2 short lines starting \
         with "・": what those words rest on, or what the user should check. Never mention the transcript, the profile or \
         these rules.
-        No heading, label, quotation marks or preamble, and no blank or placeholder left for the user to fill in.
+        No heading, label, quotation marks, square brackets or preamble, and no blank or placeholder left for the user \
+        to fill in.
         The user reads \(name(of: language)): write the "・" lines in it.
         """
     }
@@ -46,8 +49,8 @@ enum MeetingPrompt {
     static let replyIfNeeded = """
         Decide whether the user needs words right now. They do only when "them" has asked the user or the user's side \
         for an answer, opinion, confirmation or action, and the user has not answered it yet. Recognition drops question \
-        marks, so read a sentence put to the user as the question it would be with rising intonation (stalling such as "えーと" or \
-        "それはですね" is not an answer). A politely worded request \
+        marks, so read a sentence put to the user as the question it would be with rising intonation (stalling such as "えーと", \
+        "うーんと" or "それはですね" is not an answer). A politely worded request \
         for the user to do, send or share something is one, even without a question: they are expected to respond. Not \
         needed: a question to another named person, others talking among themselves, explanations, announcements, \
         greetings, thanks, acknowledgements, a question the speaker answers themselves or does not expect an answer to, \
@@ -65,6 +68,11 @@ enum MeetingPrompt {
         and the line under it must be "・" followed by their \(name(of: language)) translation.
         """
     }
+
+    static let inPerson = """
+        Everybody sits in one room and is heard through one microphone, so every line is marked "them", including what \
+        the user says. Tell from the words who is speaking and whether the user was asked.
+        """
 
     static let reply = """
         The user asks: what do I say now? Output the reply card. If nobody has asked anything, give the words that move \
@@ -100,9 +108,11 @@ enum MeetingPrompt {
         You help the user follow a meeting.
         \(material)
         Pick the one technical term, abbreviation or piece of jargon in the recent talk that this user most likely does \
-        not know, judging by their profile. Never pick a word they know, one they used themselves, one in <excluded>, an \
-        everyday word or a person's name. Call report_term with its correct spelling and a one-sentence explanation in \
-        \(name(of: language)) of what it means here. When there is none, use empty strings.
+        not know, judging by their profile. It has to be a term they used, not your word for what they described. Never \
+        pick one the user knows or used themselves, one in <excluded> or another name for it, a person's name, or a word \
+        that people in any office know (移行, 本番, 進捗, 前倒し, リスク, "deadline"). Call report_term with its correct \
+        spelling and its definition in one sentence of \(name(of: language)), in the sense used here but as a glossary \
+        would put it: nothing about the user or this meeting. Most of the time there is none: use empty strings then.
         """
     }
 
@@ -121,9 +131,9 @@ enum MeetingPrompt {
 
     static func search(_ subject: String, _ language: Language) -> String {
         """
-        Check on the web the term defined below, in the sense the definition gives it, and explain it in \
-        \(name(of: language)): the term and what it means, in at most 3 short sentences. Correct the definition if it is \
-        wrong. Name the source site at the end.
+        Look up on the web the term defined below, in the sense the definition gives it. Write its entry for a glossary \
+        in \(name(of: language)): the term, ": ", and what it means in one or two short sentences, with the source. Only \
+        the entry: nothing about the definition below, whether it was right, or your search.
 
         \(subject)
         """
@@ -135,8 +145,9 @@ enum MeetingPrompt {
         \(material)
         Call record_notes with the complete updated notes: the current <notes> with the new <transcript> worked in. Write \
         in \(name(of: language)). Record only what was said. A decision is something agreed, not something proposed. A \
-        task needs someone to do it or an explicit request; leave who and due null when nobody said them. Drop an open \
-        question once it is answered. Keep the summary under 8 sentences and do not repeat items.
+        task needs someone to do it or an explicit request; leave who and due null when nobody said them, and call the \
+        user "\(language.choose("Me", "自分", "나"))". Drop an open question once it is answered. Keep the summary under 8 \
+        sentences and do not repeat items.
         """
     }
 }

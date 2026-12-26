@@ -39,7 +39,7 @@ public final class GlobalHotKey {
 
         // MARK: Defaults
 
-        /// ⌥Space — ask a question.
+        /// ⌥Space — write to the operator.
         public static let ask = Chord(
             keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey), label: "Space")
         /// ⌥⌘X — toggle click-through.
@@ -58,12 +58,18 @@ public final class GlobalHotKey {
         /// system-wide.
         public static let toggleCollapse = Chord(
             keyCode: UInt32(kVK_ANSI_J), modifiers: UInt32(optionKey | cmdKey), label: "J")
-        /// ⌃⌥V — start or stop a live voice conversation.
+        /// ⌃⌥V — talk to the operator, or stop it.
         ///
         /// ⌃⌥V rather than ⌥⌘V: ⌥⌘V is taken by "Move items here" in macOS Finder,
         /// and registering it system-wide breaks moving files in Finder.
         public static let toggleVoice = Chord(
             keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(controlKey | optionKey), label: "V")
+        /// ⌃⌥M — start or end the meeting assistant.
+        public static let meeting = Chord(
+            keyCode: UInt32(kVK_ANSI_M), modifiers: UInt32(controlKey | optionKey), label: "M")
+        /// ⌃⌥R — ask for a reply in a meeting.
+        public static let meetingReply = Chord(
+            keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(controlKey | optionKey), label: "R")
         /// ⌥⌘W — pin the watch to the window in front, or let it go.
         ///
         /// W for "watch". Safe despite ⌘W being Close everywhere, because the

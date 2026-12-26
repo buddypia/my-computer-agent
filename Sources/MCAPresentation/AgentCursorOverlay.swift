@@ -154,6 +154,7 @@ public final class AgentCursorModel {
 public final class AgentCursorOverlay {
     private let log = Logger(subsystem: "com.buddypia.mca", category: "AgentCursor")
     private let isAgentBusy: @MainActor () -> Bool
+    private let isStopShownElsewhere: @MainActor () -> Bool
     private let onStop: @MainActor () -> Void
     public let model = AgentCursorModel()
 
@@ -165,8 +166,14 @@ public final class AgentCursorOverlay {
     private var screenObserver: NSObjectProtocol?
     private var monitors: [Any] = []
 
-    public init(isAgentBusy: @escaping @MainActor () -> Bool, onStop: @escaping @MainActor () -> Void) {
+    /// - Parameter isStopShownElsewhere: whether another surface already has a stop button and
+    ///   listens for Escape. Two of each would disagree about what they stop.
+    public init(
+        isAgentBusy: @escaping @MainActor () -> Bool, isStopShownElsewhere: @escaping @MainActor () -> Bool = { false },
+        onStop: @escaping @MainActor () -> Void
+    ) {
         self.isAgentBusy = isAgentBusy
+        self.isStopShownElsewhere = isStopShownElsewhere
         self.onStop = onStop
     }
 
@@ -225,8 +232,10 @@ public final class AgentCursorOverlay {
         hideWork = nil
         if screenPanels.isEmpty { buildPanels() }
         for panel in screenPanels { panel.orderFrontRegardless() }
-        stopPanel?.orderFrontRegardless()
-        installMonitors()
+        if !isStopShownElsewhere() {
+            stopPanel?.orderFrontRegardless()
+            installMonitors()
+        }
         model.isVisible = true
         ticker?.invalidate()
         ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
