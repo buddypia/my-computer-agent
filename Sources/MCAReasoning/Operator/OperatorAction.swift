@@ -47,13 +47,39 @@ public enum OperatorAction: Sendable, Equatable {
         }
     }
 
+    /// Whether it amounts to the same input once more. A model rarely names the same pixel twice.
+    func isAlike(_ other: OperatorAction) -> Bool {
+        func isNear(_ a: CGPoint, _ b: CGPoint) -> Bool { abs(a.x - b.x) <= 12 && abs(a.y - b.y) <= 12 }
+        return switch (self, other) {
+        case let (.click(_, point, button, count, _, keys), .click(_, point2, button2, count2, _, keys2)):
+            isNear(point, point2) && button == button2 && count == count2 && keys == keys2
+        case let (.scroll(point, dx, dy), .scroll(point2, dx2, dy2)):
+            isNear(point, point2) && dx.sign == dx2.sign && dy.sign == dy2.sign
+        case let (.type(text, _, _, _), .type(text2, _, _, _)): text == text2
+        case let (.press(keys, _), .press(keys2, _)): keys == keys2
+        default: self == other
+        }
+    }
+
     // MARK: - Decoding
 
+    /// What a call asks for, as the inputs to send one after the other.
+    ///
+    /// Filling in a field is two, a click and the text: what Return would do there is only
+    /// known once the field has the keyboard.
+    static func steps(of call: ToolCall) throws -> [OperatorAction] {
+        guard call.name == "fill_field" else { return [try OperatorAction(call)] }
+        let read = try Arguments(call)
+        return [
+            .click(target: read.optionalText("target") ?? "", at: try read.point("x", "y"), button: .left, count: 1, effect: .none),
+            .type(
+                text: try read.text("text"), replacing: read.flag("replace"),
+                submitting: read.flag("submit"), effect: read.effect),
+        ]
+    }
+
     public init(_ call: ToolCall) throws {
-        guard let object = try? JSONSerialization.jsonObject(with: call.arguments) as? [String: Any] else {
-            throw Malformed(description: "The arguments of \(call.name) are not a JSON object.")
-        }
-        let read = Arguments(tool: call.name, values: object)
+        let read = try Arguments(call)
         switch call.name {
         case "click":
             self = .click(
@@ -81,7 +107,7 @@ public enum OperatorAction: Sendable, Equatable {
         case "look_at_display": self = .look(display: Int(min(max(try read.number("number"), 0), 1000)))
         case "wait": self = .wait(seconds: min(max(try read.number("seconds"), 0.2), 10))
         case "point_out":
-            let marks = (object["marks"] as? [[String: Any]] ?? []).map { Arguments(tool: call.name, values: $0) }
+            let marks = (read.values["marks"] as? [[String: Any]] ?? []).map { Arguments(tool: call.name, values: $0) }
             guard !marks.isEmpty else { throw Malformed(description: "point_out needs at least one mark.") }
             self = .pointOut(try marks.prefix(8).map { Mark(rect: try $0.rect(), label: $0.optionalText("label") ?? "") })
         case "search_web": self = .search(try read.text("query"))
@@ -95,6 +121,18 @@ public enum OperatorAction: Sendable, Equatable {
     private struct Arguments {
         let tool: String
         let values: [String: Any]
+
+        init(tool: String, values: [String: Any]) {
+            self.tool = tool
+            self.values = values
+        }
+
+        init(_ call: ToolCall) throws {
+            guard let object = try? JSONSerialization.jsonObject(with: call.arguments) as? [String: Any] else {
+                throw Malformed(description: "The arguments of \(call.name) are not a JSON object.")
+            }
+            self.init(tool: call.name, values: object)
+        }
 
         func optionalNumber(_ key: String) -> Double? {
             let number = (values[key] as? NSNumber)?.doubleValue ?? (values[key] as? String).flatMap(Double.init)
@@ -148,6 +186,15 @@ public enum OperatorAction: Sendable, Equatable {
         let integer: [String: Any] = ["type": "integer"]
         let string: [String: Any] = ["type": "string"]
         func described(_ type: String, _ text: String) -> [String: Any] { ["type": type, "description": text] }
+        // Only the newest picture is kept, so what an earlier one said has to be written down.
+        let note = described("string", "What you read on this screen that a later step or the answer needs, word for word: "
+            + "an amount, a name, a date, a sentence. You will not see this screen again. Empty if nothing.")
+        let shortNote = described("string", "As for click.")
+        let replace = described(
+            "boolean",
+            "true replaces everything in the field, false adds at the insertion point. In a spreadsheet always false: "
+                + "typing over a cell clicked once replaces it.")
+        let submit = described("boolean", "Press Return afterwards.")
 
         var tools = [
             tool("click", "Click one point. \(where_); give the center of the target.", [
@@ -159,32 +206,30 @@ public enum OperatorAction: Sendable, Equatable {
                     "type": "string", "enum": ["none"] + modifiers,
                     "description": "Keys held down: cmd adds to a selection or opens a link in a new tab, shift selects up to here.",
                 ],
-                "effect": effect,
+                "effect": effect, "note": note,
             ]),
-            tool("type_text", "Enter text into the field that has the keyboard; click the field first if none does. Line breaks stay line breaks.", [
-                "text": string,
-                "replace": described(
-                    "boolean",
-                    "true replaces everything in the field, false adds at the insertion point. In a spreadsheet always false: "
-                        + "typing over a cell clicked once replaces it."),
-                "submit": described("boolean", "Press Return afterwards."),
-                "effect": shortEffect,
+            tool("fill_field", "Click a field and enter text in it, in one step. Use this for every field you can see.", [
+                "target": described("string", "The visible name of the field."), "x": integer, "y": integer,
+                "text": string, "replace": replace, "submit": submit, "effect": shortEffect, "note": shortNote,
+            ]),
+            tool("type_text", "Enter text where the keyboard already is. Line breaks stay line breaks.", [
+                "text": string, "replace": replace, "submit": submit, "effect": shortEffect, "note": shortNote,
             ]),
             tool("press_keys", "Press a key or a shortcut, such as \"return\", \"tab\", \"escape\", \"cmd+a\" or \"cmd+shift+t\".", [
-                "keys": string, "effect": shortEffect,
+                "keys": string, "effect": shortEffect, "note": shortNote,
             ]),
             tool("scroll", "Scroll at a point. dy is in screenshot pixels: positive scrolls down, negative up. dx: positive scrolls right.", [
-                "x": integer, "y": integer, "dx": integer, "dy": integer,
+                "x": integer, "y": integer, "dx": integer, "dy": integer, "note": shortNote,
             ]),
             tool("drag", "Press at one point, move, and release at another.", [
                 "target": described("string", "What is dragged."),
-                "from_x": integer, "from_y": integer, "to_x": integer, "to_y": integer, "effect": shortEffect,
+                "from_x": integer, "from_y": integer, "to_x": integer, "to_y": integer, "effect": shortEffect, "note": shortNote,
             ]),
             tool("hover", "Move the pointer onto a point without clicking, for menus and buttons that only appear then.", [
                 "target": described("string", "What is pointed at."), "x": integer, "y": integer,
             ]),
-            tool("open_app", "Open an app, or bring it to the front, by its name.", ["name": string]),
-            tool("open_url", "Open a web address in the default browser.", ["url": string]),
+            tool("open_app", "Open an app, or bring it to the front, by its name.", ["name": string, "note": shortNote]),
+            tool("open_url", "Open a web address in the default browser.", ["url": string, "note": shortNote]),
             tool("zoom", "Look closely at part of the screenshot, when text is too small to read. Until the next screenshot, points refer to this closer picture.", [
                 "x": integer, "y": integer, "width": integer, "height": integer,
             ]),
@@ -200,7 +245,9 @@ public enum OperatorAction: Sendable, Equatable {
             ]),
         ]
         if displays > 1 {
-            tools.append(tool("look_at_display", "Look at another display. There are \(displays), numbered from the left.", ["number": integer]))
+            tools.append(tool("look_at_display", "Look at another display. There are \(displays), numbered from the left.", [
+                "number": integer, "note": shortNote,
+            ]))
         }
         if hasMeeting {
             tools.append(tool(

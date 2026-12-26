@@ -34,6 +34,34 @@ import Testing
         #expect(try decode("read_meeting", "{}") == .readMeeting)
     }
 
+    /// Asking first and noticing a missed field both need to know what the click led to.
+    @Test func fillingInAFieldIsAClickAndAText() throws {
+        func steps(_ name: String, _ json: String) throws -> [OperatorAction] {
+            try OperatorAction.steps(of: ToolCall(id: "c", name: name, arguments: Data(json.utf8)))
+        }
+        #expect(try steps("fill_field", #"{"target":"To","x":1,"y":2,"text":"hi","replace":true,"submit":true,"effect":"send"}"#) == [
+            .click(target: "To", at: CGPoint(x: 1, y: 2), button: .left, count: 1, effect: .none),
+            .type(text: "hi", replacing: true, submitting: true, effect: .send),
+        ])
+        #expect(try steps("open_app", #"{"name":"Safari"}"#) == [.openApp("Safari")])
+        for incomplete in [#"{"x":1,"y":2}"#, #"{"x":1,"text":"hi"}"#] {
+            #expect(throws: OperatorAction.Malformed.self) { try steps("fill_field", incomplete) }
+        }
+    }
+
+    @Test(arguments: [
+        ("click", #"{"x":10,"y":10,"target":"OK"}"#, #"{"x":14,"y":3,"target":"the OK button"}"#, true),
+        ("click", #"{"x":10,"y":10}"#, #"{"x":10,"y":40}"#, false),
+        ("click", #"{"x":10,"y":10}"#, #"{"x":10,"y":10,"button":"right"}"#, false),
+        ("scroll", #"{"x":10,"y":10,"dy":300}"#, #"{"x":10,"y":10,"dy":500}"#, true),
+        ("scroll", #"{"x":10,"y":10,"dy":300}"#, #"{"x":10,"y":10,"dy":-300}"#, false),
+        ("type_text", #"{"text":"a"}"#, #"{"text":"a","replace":true}"#, true),
+        ("press_keys", #"{"keys":"tab"}"#, #"{"keys":"escape"}"#, false),
+    ])
+    func theSameInputOnceMoreIsKnown(name: String, first: String, second: String, expected: Bool) throws {
+        #expect(try decode(name, first).isAlike(try decode(name, second)) == expected)
+    }
+
     @Test func numbersWrittenAsStringsAreAccepted() throws {
         #expect(try decode("click", #"{"x":"10","y":"20.5"}"#)
             == .click(target: "", at: CGPoint(x: 10, y: 20.5), button: .left, count: 1, effect: .none))
@@ -105,7 +133,7 @@ import Testing
         let tools = OperatorAction.tools(
             coordinates: space, picture: CGSize(width: 1280, height: 800), displays: displays, hasMeeting: displays > 1)
         var expected: Set = [
-            "click", "type_text", "press_keys", "scroll", "drag", "hover", "open_app", "open_url", "zoom", "wait", "point_out",
+            "click", "fill_field", "type_text", "press_keys", "scroll", "drag", "hover", "open_app", "open_url", "zoom", "wait", "point_out",
             "search_web",
         ]
         if displays > 1 { expected.formUnion(["look_at_display", "read_meeting"]) }

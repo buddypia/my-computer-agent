@@ -23,6 +23,8 @@ public protocol OperatorDesktop: Sendable {
     func facts(about action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async -> OperatorActionFacts
     /// - Returns: what was done, in words for the model.
     func perform(_ action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async throws -> String
+    /// What the field or switch an input went to holds now, if its app says so.
+    func state(after action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async -> ControlState?
     /// Gives back what was borrowed from the user: the clipboard.
     func putBack() async
 }
@@ -127,7 +129,10 @@ public struct MacDesktop: OperatorDesktop {
             let point = view.desktopPoint(x: at.x, y: at.y, in: space)
             let hit = point.flatMap(probe.element)
             let name = [hit?.label].compactMap { $0 }
-            return OperatorActionFacts(declared: effect, labels: [target] + name, buttons: hit?.isButton == true ? name : [])
+            // A field is often named after what is done with it, "Send a message to #general", and a
+            // click in it does none of that.
+            return OperatorActionFacts(
+                declared: effect, labels: hit?.isField == true ? [] : [target] + name, buttons: hit?.isButton == true ? name : [])
                 .aimed(at: point.flatMap(windows.window))
         case .drag(let target, _, let to, let effect):
             let point = view.desktopPoint(x: to.x, y: to.y, in: space)
@@ -226,6 +231,26 @@ public struct MacDesktop: OperatorDesktop {
         }
     }
 
+    public func state(
+        after action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace
+    ) async -> ControlState? {
+        guard let owner = keyboardOwner(), !PrivacyFilter.isExcluded(owner),
+              owner.processID != ProcessInfo.processInfo.processIdentifier,
+              !OperatorActionFacts.isTerminal(owner.bundleID) else { return nil }
+        let state: ControlState? = switch action {
+        case .click(_, let at, .left, _, _, _): view.desktopPoint(x: at.x, y: at.y, in: space).flatMap(probe.state)
+        case .type: probe.fieldState()
+        default: nil
+        }
+        if case .toggle = state { return state }
+        // The keyboard is in one cell while the next is being clicked.
+        if Self.isTable(role: probe.focusedElement()?.role, bundleID: owner.bundleID, title: owner.title) { return nil }
+        guard case .field(let text?) = state else { return state }
+        // What the model has just entered comes back the way it wrote it, line breaks and all.
+        if case .type(let entered, _, _, _) = action, Self.squeezed(entered) == Self.squeezed(text) { return .field(text: entered) }
+        return .field(text: Self.oneLine(text))
+    }
+
     public func putBack() async { await paster.returnClipboard() }
 
     /// Moves the way a hand does: what is dropped on usually notices only what passes over it.
@@ -286,26 +311,18 @@ public struct MacDesktop: OperatorDesktop {
         guard try await paster.paste(text) == .pasted else {
             throw OperatorInputRefused("Nothing accepted the text: no text field has the keyboard. Click the field first.")
         }
-        // The app has the text; the field may need a moment to show it.
-        var value: String?
+        guard submitting else { return "Entered the text." }
+        // Return sends whatever is in the field, so it has to be the text, and the field may need a
+        // moment to show it.
         for attempt in 0..<5 {
             if attempt > 0 { try await Task.sleep(for: .milliseconds(80)) }
-            value = probe.focusedElement()?.value
-            if value.map({ Self.contains($0, text) }) ?? true { break }
+            let value = probe.focusedElement()?.value
+            guard value.map({ Self.contains($0, text) }) ?? true else { continue }
+            try Task.checkCancellation()
+            try synthesizer.pressKey("return")
+            return "Entered the text and pressed return."
         }
-        let isThere = value.map { Self.contains($0, text) }
-        var report = "Entered the text."
-        if isThere == true {
-            report = "Entered the text; the field contains it."
-        } else if let value, !OperatorActionFacts.isTerminal(windows.frontmost()?.bundleID) {
-            report = "Entered the text; the field now reads “\(Self.oneLine(String(value.suffix(300))))”."
-        }
-        guard submitting else { return report }
-        // Return sends whatever is in the field, so it has to be the text.
-        guard isThere != false else { return "\(report) Return was not pressed, because the text does not seem to be there." }
-        try Task.checkCancellation()
-        try synthesizer.pressKey("return")
-        return "\(report) Pressed return."
+        return "Entered the text. Return was not pressed, because the text does not seem to be there."
     }
 
     /// The app in front, and whatever has the keyboard if that is something else.
@@ -368,9 +385,9 @@ public struct MacDesktop: OperatorDesktop {
     }
 
     /// Whether a field shows the end of what was entered, however it wraps the lines.
-    static func contains(_ value: String, _ text: String) -> Bool {
-        value.filter { !$0.isWhitespace }.contains(String(text.filter { !$0.isWhitespace }.suffix(60)))
-    }
+    static func contains(_ value: String, _ text: String) -> Bool { squeezed(value).contains(String(squeezed(text).suffix(60))) }
+
+    private static func squeezed(_ text: String) -> String { text.filter { !$0.isWhitespace } }
 
     private static func distance(_ points: Double) -> Int32 { Int32(min(max(points, -4000), 4000).rounded()) }
 }

@@ -135,6 +135,8 @@ private final class FakeDesktop: OperatorDesktop, @unchecked Sendable {
     let app = Box("one")
     let window = Box<String?>(nil)
     let situation = Box("")
+    /// What the control says of itself: these one after the other, and the last of them for good.
+    let states = Box<[ControlState?]>([nil])
     let lookGate = Box<Gate?>(nil), factsGate = Box<Gate?>(nil), performGate = Box<Gate?>(nil), settleGate = Box<Gate?>(nil)
     let performError = Box<(any Error)?>(nil), lookError = Box<(any Error)?>(nil)
 
@@ -171,10 +173,18 @@ private final class FakeDesktop: OperatorDesktop, @unchecked Sendable {
     func facts(about action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async -> OperatorActionFacts {
         factsAsked.update { $0 += 1 }
         await factsGate.value?.pass()
-        guard case .click(let target, _, _, _, let declared, _) = action else {
-            return OperatorActionFacts(declared: effect.value ?? .none, bundleID: app.value, window: window.value)
+        let (labels, declared): ([String], OperatorEffect) = switch action {
+        case .click(let target, _, _, _, let effect, _): ([target], effect)
+        case .type(_, _, _, let effect), .press(_, let effect): ([], effect)
+        default: ([], .none)
         }
-        return OperatorActionFacts(declared: effect.value ?? declared, labels: [target], bundleID: app.value, window: window.value)
+        return OperatorActionFacts(declared: effect.value ?? declared, labels: labels, bundleID: app.value, window: window.value)
+    }
+
+    func state(after action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async -> ControlState? {
+        var state: ControlState?
+        states.update { state = $0.count > 1 ? $0.removeFirst() : $0[0] }
+        return state
     }
 
     func perform(_ action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async throws -> String {
@@ -248,6 +258,14 @@ private func click(_ x: Int = 1, on target: String = "that", effect: String = "n
     .call("click", "{\"target\":\"\(target)\",\"x\":\(x),\"y\":1,\"effect\":\"\(effect)\"}")
 }
 
+private func type(_ text: String, submit: Bool = false, effect: String = "none") -> Reply {
+    .call("type_text", "{\"text\":\"\(text)\",\"submit\":\(submit),\"effect\":\"\(effect)\"}")
+}
+
+private func fill(_ text: String = "hello", submit: Bool = false, effect: String = "none") -> Reply {
+    .call("fill_field", "{\"target\":\"field\",\"x\":1,\"y\":1,\"text\":\"\(text)\",\"submit\":\(submit),\"effect\":\"\(effect)\"}")
+}
+
 @Suite struct OperatorSessionTests {
     // MARK: - Steps
 
@@ -270,27 +288,20 @@ private func click(_ x: Int = 1, on target: String = "that", effect: String = "n
         #expect(rig.failure == .tooLong)
     }
 
-    @Test(arguments: [true, false])
-    func aStrongerModelTakesOverWhenStuck(repeating: Bool) async {
-        let rig = Rig([click(1), click(repeating ? 1 : 2), click(repeating ? 1 : 3)])
-        rig.desktop.change.value = repeating ? .clear : .none
+    /// What was handed over early is of no use to another model.
+    @Test func everyStepIsForTheCarefulModel() async {
+        let rig = Rig([click(1), click(2)])
+        await rig.session.getReady()
         await rig.run()
-        #expect(rig.model.requests.value.map(\.effort)
-            == (repeating ? [.quick, .quick, .quick, .careful] : [.quick, .quick, .careful, .careful]))
-    }
-
-    @Test func progressKeepsTheQuickModel() async {
-        let rig = Rig([click(1), click(2), click(3)])
-        await rig.run()
-        #expect(rig.model.requests.value.allSatisfy { $0.effort == .quick })
+        #expect((rig.model.prepared.value + rig.model.requests.value).map(\.effort) == [.careful, .careful, .careful, .careful])
     }
 
     /// Waiting between two failures does not make them a success.
     @Test func aMereLookIsNoProgress() async {
-        let rig = Rig([click(1), .call("wait", #"{"seconds":0.2}"#), click(2), click(3)])
+        let rig = Rig((1...5).map { click($0) } + [.call("wait", #"{"seconds":0.2}"#), click(6)])
         rig.desktop.change.value = .none
         await rig.run()
-        #expect(rig.model.requests.value.map(\.effort) == [.quick, .quick, .quick, .careful, .careful])
+        #expect(rig.words.contains { $0.hasPrefix("[Nothing has worked 6 times") })
     }
 
     @Test func whatNeverWorksIsGivenUp() async {
@@ -309,6 +320,124 @@ private func click(_ x: Int = 1, on target: String = "that", effect: String = "n
         await rig.run()
         #expect(rig.results.first?.contains(expected) == true)
     }
+
+    /// Three letters in a field are no visible change, and were entered again for that.
+    @Test(arguments: [
+        (click(), .toggle(isOn: false), "It is now off."),
+        (click(), .field(text: ""), "It has the keyboard now and is empty."),
+        (click(), .field(text: "old"), "It has the keyboard now and contains “old”."),
+        (click(), .field(text: nil), "It has the keyboard now."),
+        (click(), .elsewhere, "No visible change."),
+        (type("hi"), .field(text: "oh hi"), "The field now contains “oh hi”."),
+        (type("hi"), .field(text: String(repeating: "a", count: 200)), "contains “…\(String(repeating: "a", count: 160))”."),
+        (type("hi"), .field(text: ""), "No visible change."),
+        (type("hi", submit: true), .field(text: ""), "The field is empty now."),
+    ] as [(Reply, ControlState, String)])
+    fileprivate func theModelIsToldWhatTheControlSays(input: Reply, state: ControlState, expected: String) async {
+        let rig = Rig([input])
+        rig.desktop.change.value = .none
+        rig.desktop.states.value = [state]
+        await rig.run()
+        #expect(rig.results.first?.contains(expected) == true)
+        #expect(rig.results.first?.contains("No visible change") == expected.hasPrefix("No visible change"))
+    }
+
+    @Test func goingRoundInCirclesIsPointedOut() async {
+        let round = [click(1), click(90), click(4), click(90), click(2), click(90)]
+        let rig = Rig(round)
+        await rig.run()
+        #expect(rig.results.map { $0.contains("3 times the same input") } == [false, false, false, false, true, true])
+
+        // The third row of a list, say, once the first two are gone.
+        let working = Rig(round)
+        let shade = working.desktop.shade
+        working.desktop.onPerform.value = { shade.update { $0 += 40 } }
+        await working.run()
+        #expect(!working.results.contains { $0.contains("times the same input") })
+    }
+
+    // MARK: - Filling in a field
+
+    @Test func aFieldIsFilledInWithOneCall() async {
+        let rig = Rig([fill()])
+        rig.desktop.states.value = [.elsewhere, nil, .field(text: ""), .field(text: "hello")]
+        await rig.run()
+        let text = OperatorAction.type(text: "hello", replacing: false, submitting: false, effect: .none)
+        #expect(rig.desktop.performed.value == [
+            .click(target: "field", at: CGPoint(x: 1, y: 1), button: .left, count: 1, effect: .none), text,
+        ])
+        #expect(rig.results == ["Done 1. Done 2. The field now contains “hello”. Current screen:"])
+        #expect(rig.events.value.filter { if case .acting = $0 { true } else { false } } == [.acting(text)])
+    }
+
+    /// The click missed. What is entered now would go into the field before it.
+    @Test func nothingIsEnteredWhileAnotherFieldHasTheKeyboard() async {
+        let rig = Rig([fill()])
+        rig.desktop.states.value = [.elsewhere]
+        await rig.run()
+        #expect(rig.desktop.performed.value.count == 1)
+        #expect(rig.results == ["Done 1. The text was not entered. What was clicked did not get the keyboard. Current screen:"])
+    }
+
+    @Test func aClickBeforeATextThatIsRefusedIsReported() async {
+        let rig = Rig([fill()])
+        let desktop = rig.desktop
+        desktop.states.value = [.field(text: nil)]
+        desktop.onPerform.value = {
+            if desktop.performed.value.count == 2 { desktop.performError.value = OperatorInputRefused("A password field.") }
+        }
+        await rig.run()
+        #expect(rig.results == ["Done 1. The text was not entered. A password field. Current screen:"])
+    }
+
+    /// The click changes the picture, and is no reason to ask a second time.
+    @Test func aTextToSendIsOneQuestion() async {
+        let rig = Rig([fill(submit: true, effect: "send")])
+        let shade = rig.desktop.shade
+        rig.desktop.onPerform.value = { shade.value = 200 }
+        await rig.run()
+        #expect(rig.asked.value.map(\.effect) == [.send])
+        #expect(rig.desktop.performed.value.count == 2)
+    }
+
+    /// Sending it again after a yes begins with another click.
+    @Test func aYesToATextOutlastsTheClickBeforeIt() async {
+        let send = fill(submit: true, effect: "send")
+        let rig = Rig([send, send])
+        let desktop = rig.desktop
+        desktop.window.value = "sales"
+        rig.answer.value = { desktop.shade.value = 200; return true }
+        await rig.run()
+        #expect(rig.results.first?.hasPrefix("Done 1. Not done yet: the screen changed") == true)
+        #expect(rig.asked.value.count == 1)
+        #expect(desktop.performed.value.count == 3)
+    }
+
+    // MARK: - Sending twice
+
+    /// A form that is empty again once it has been sent looks like one that is still to be filled in.
+    @Test(arguments: [
+        ([type("hi"), type("hi")], true), ([type("hi"), type("hello")], false), ([click(9), click(9)], true),
+    ] as [([Reply], Bool)])
+    fileprivate func sendingTheSameAgainIsDoubtedOnce(before: [Reply], isDoubted: Bool) async {
+        let send = click(50, on: "Send", effect: "send")
+        let rig = Rig([before[0], send, before[1], send] + (isDoubted ? [send] : []))
+        await rig.run()
+        #expect(rig.results.filter { $0.hasPrefix("Not done yet: you have sent this once") }.count == (isDoubted ? 1 : 0))
+        #expect(rig.desktop.performed.value.count == 4)
+    }
+
+    /// The same words may be for two people.
+    @Test func theSameToAnotherConversationIsNotDoubted() async {
+        let rig = Rig([fill(submit: true, effect: "send"), fill(submit: true, effect: "send")])
+        let desktop = rig.desktop
+        desktop.window.value = "sales"
+        desktop.onPerform.value = { if desktop.performed.value.count == 2 { desktop.window.value = "everyone" } }
+        await rig.run()
+        #expect(desktop.performed.value.count == 4)
+    }
+
+    // MARK: - Calls that cannot be carried out
 
     @Test func aMalformedCallIsAnsweredNotFatal() async {
         let rig = Rig([.call("click", "{}"), .say("ok")])
@@ -551,7 +680,7 @@ private func click(_ x: Int = 1, on target: String = "that", effect: String = "n
     /// "Delete", and then "Delete" again in the dialog that asks whether to, is one decision.
     @Test(arguments: [(11, "delete", 1), (13, "delete", 2), (1, "send", 2), (1, "pay", 2)])
     func aYesAlsoCoversTheDialogThatFollows(seconds: Int, effect: String, questions: Int) async {
-        let rig = Rig([click(1, effect: effect), click(2, effect: effect)])
+        let rig = Rig([click(1, effect: effect), click(90, effect: effect)])
         let time = rig.time
         // The second input comes this long after the first yes.
         rig.desktop.onPerform.value = { time.update { $0 += .seconds(seconds) } }
@@ -603,13 +732,13 @@ private func click(_ x: Int = 1, on target: String = "that", effect: String = "n
 
     /// The amount may be another one by now.
     @Test func aPaymentIsAskedAboutAgainWhenTheScreenChanged() async {
-        let rig = Rig([click(1, effect: "pay"), click(1, effect: "pay"), click(1, effect: "pay")])
+        let rig = Rig([click(1, effect: "pay"), click(1, effect: "pay")])
         let shade = rig.desktop.shade
         // It never holds still: a video, an advertisement.
         rig.answer.value = { shade.update { $0 = $0 == 0 ? 200 : 0 }; return true }
         await rig.run()
         #expect(rig.results.first?.contains("asked again") == true)
-        #expect(rig.asked.value.count == 3)
+        #expect(rig.asked.value.count == 2)
         #expect(rig.desktop.performed.value.count == 1)
     }
 

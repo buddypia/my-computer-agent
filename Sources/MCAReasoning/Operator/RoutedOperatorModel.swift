@@ -39,7 +39,8 @@ public struct RoutedOperatorModel: OperatorModel {
             transcript: [.instructions(request.instructions)]
                 + OperatorItem.keepingNewestPictures(request.items).flatMap(Self.entries),
             tools: request.tools,
-            options: GenerationOptions(maximumResponseTokens: 2048, reasoningLevel: request.effort == .careful ? .medium : .low))
+            // There is one model here, and somebody waits for each step it takes.
+            options: GenerationOptions(maximumResponseTokens: 2048, reasoningLevel: .low))
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {

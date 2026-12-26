@@ -2,6 +2,19 @@ import AppKit
 import ApplicationServices
 import Foundation
 
+/// What a control holds after it was used, as far as its app says.
+///
+/// A picture hardly shows it: a field that has only got the keyboard looks like one that
+/// has been filled in.
+public enum ControlState: Sendable, Equatable {
+    /// A text field that has the keyboard. `text` is `nil` where it is not to be repeated: a
+    /// password, something long, or the app does not say.
+    case field(text: String?)
+    case toggle(isOn: Bool)
+    /// The keyboard is in another text field than the one asked about.
+    case elsewhere
+}
+
 /// Small, bounded questions to the accessibility API: what is under this point,
 /// what has the keyboard, what is selected.
 ///
@@ -33,6 +46,7 @@ public struct AccessibilityProbe: Sendable {
 
         /// Whether pressing it does something, so that its name says what.
         public var isButton: Bool { ["AXButton", "AXMenuItem"].contains(role) }
+        public var isField: Bool { AccessibilityProbe.fields.contains(role) }
     }
 
     private static let timeout: Float = 0.25
@@ -43,23 +57,11 @@ public struct AccessibilityProbe: Sendable {
     /// the innermost element. The innermost one is often the icon or the text inside
     /// a button rather than the button.
     public func element(at point: CGPoint) -> Element? {
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, Self.timeout)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else { return nil }
-        // This app's own panels float above the thing the question is about.
-        if hit.flatMap(processID) == ProcessInfo.processInfo.processIdentifier {
-            guard let below = DesktopWindows().window(at: point)?.processID else { return nil }
-            let app = AXUIElementCreateApplication(below)
-            AXUIElementSetMessagingTimeout(app, Self.timeout)
-            hit = nil
-            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
-        }
-        guard var current = hit else { return nil }
+        guard var current = innermost(at: point) else { return nil }
         var first: Element?
         for _ in 0..<4 {
             guard let element = describe(current) else { break }
-            if Self.controls.contains(element.role), element.label != nil { return element }
+            if Self.controls.contains(element.role) || element.isField, element.label != nil { return element }
             if first == nil || (first?.label == nil && element.label != nil) { first = element }
             guard let parent = copyElement(current, kAXParentAttribute) else { break }
             current = parent
@@ -70,6 +72,31 @@ public struct AccessibilityProbe: Sendable {
     /// Whatever would receive typed text now.
     public func focusedElement() -> Element? {
         focused().flatMap { describe($0, readingValue: true) }
+    }
+
+    /// The control at a point that has just been clicked: a field that got the keyboard, a switch.
+    public func state(at point: CGPoint) -> ControlState? {
+        let field = focusedField()
+        if let field, field.frame.insetBy(dx: -8, dy: -8).contains(point) { return .field(text: text(in: field.element)) }
+        var current = innermost(at: point)
+        for _ in 0..<4 {
+            guard let element = current else { break }
+            if ["AXCheckBox", "AXRadioButton"].contains(copyString(element, kAXRoleAttribute)) {
+                // Neither on nor off is possible as well.
+                return switch (copy(element, kAXValueAttribute) as? NSNumber)?.intValue {
+                case 0: .toggle(isOn: false)
+                case 1: .toggle(isOn: true)
+                default: nil
+                }
+            }
+            current = copyElement(element, kAXParentAttribute)
+        }
+        return field == nil ? nil : .elsewhere
+    }
+
+    /// The text field that has the keyboard.
+    public func fieldState() -> ControlState? {
+        focusedField().map { .field(text: text(in: $0.element)) }
     }
 
     /// The process that has the keyboard. Usually the app in front, but a floating panel can
@@ -96,10 +123,43 @@ public struct AccessibilityProbe: Sendable {
         return text
     }
 
+    private static let fields: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
     private static let controls: Set<String> = [
         "AXButton", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton", "AXLink",
-        "AXCheckBox", "AXRadioButton", "AXTextField", "AXTextArea", "AXComboBox", "AXTab",
+        "AXCheckBox", "AXRadioButton", "AXTab",
     ]
+
+    private func innermost(at point: CGPoint) -> AXUIElement? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, Self.timeout)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        // This app's own panels float above the thing the question is about.
+        if hit.flatMap(processID) == ProcessInfo.processInfo.processIdentifier {
+            guard let below = DesktopWindows().window(at: point)?.processID else { return nil }
+            let app = AXUIElementCreateApplication(below)
+            AXUIElementSetMessagingTimeout(app, Self.timeout)
+            hit = nil
+            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        }
+        return hit
+    }
+
+    private func focusedField() -> (element: AXUIElement, frame: CGRect)? {
+        guard let element = focused(), copyString(element, kAXRoleAttribute).map(Self.fields.contains) == true,
+              let frame = frame(of: element),
+              // An editor that draws its text itself keeps the keyboard in a field nobody sees, too
+              // small or far off the screen, and what that holds is not what is on the page.
+              frame.width >= 8, frame.height >= 8,
+              DesktopWindows.displays().contains(where: { CGDisplayBounds($0).intersects(frame) }) else { return nil }
+        return (element, frame)
+    }
+
+    private func text(in field: AXUIElement) -> String? {
+        guard copyString(field, kAXSubroleAttribute) != kAXSecureTextFieldSubrole as String,
+              (copy(field, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue ?? 0 <= 2000 else { return nil }
+        return copy(field, kAXValueAttribute) as? String
+    }
 
     private func focused() -> AXUIElement? {
         let system = AXUIElementCreateSystemWide()
@@ -128,17 +188,30 @@ public struct AccessibilityProbe: Sendable {
         return AXUIElementGetPid(element, &pid) == .success ? pid : nil
     }
 
-    private func copyElement(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
+    private func copy(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
+    }
+
+    private func copyElement(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
+        guard let value = copy(element, attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return unsafeDowncast(value, to: AXUIElement.self)
     }
 
     private func copyString(_ element: AXUIElement, _ attribute: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
-              let text = value as? String, !text.isEmpty else { return nil }
+        guard let text = copy(element, attribute) as? String, !text.isEmpty else { return nil }
         return text
+    }
+
+    /// In global screen coordinates.
+    private func frame(of element: AXUIElement) -> CGRect? {
+        func read(_ attribute: String) -> AXValue? {
+            guard let value = copy(element, attribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+            return unsafeDowncast(value, to: AXValue.self)
+        }
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard let position = read(kAXPositionAttribute), AXValueGetValue(position, .cgPoint, &origin),
+              let extent = read(kAXSizeAttribute), AXValueGetValue(extent, .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
     }
 }

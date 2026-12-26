@@ -40,10 +40,13 @@ public enum OperatorItem: Sendable, Equatable {
     }
 }
 
-/// How much thinking a step is worth.
+/// Which of the two models an answer is worth.
 public enum OperatorEffort: Sendable, Equatable {
+    /// A few words somebody is waiting for in a conversation.
     case quick
-    /// After the quick model has got stuck.
+    /// Every step on the screen, and whatever nobody is waiting for. On ten tasks in a made-up
+    /// office app, three times each, the quick model took 0.65 s less for a step and got four of
+    /// the thirty wrong; this one got none wrong.
     case careful
 }
 
