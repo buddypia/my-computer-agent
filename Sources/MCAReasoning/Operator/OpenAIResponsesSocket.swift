@@ -276,7 +276,7 @@ public actor OpenAIResponsesSocket: OperatorModel {
         var body: [String: Any] = [
             "type": "response.create", "model": models.name(for: request.effort), "store": false,
             "instructions": request.instructions, "input": items.map(Self.encode),
-            "tools": request.tools.map(Self.encode) + extraTools, "tool_choice": "auto",
+            "tools": request.tools.map(Self.encode) + extraTools, "tool_choice": request.mustCallTool ? "required" : "auto",
             "parallel_tool_calls": false, "reasoning": ["effort": "none"],
         ]
         if let previous { body["previous_response_id"] = previous }

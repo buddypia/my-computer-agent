@@ -51,12 +51,18 @@ public struct OperatorRequest: Sendable, Equatable {
     public var effort: OperatorEffort
     public var instructions: String
     public var tools: [ToolDefinition]
+    /// The answer has to be a call to one of ``tools``: how a structured answer is asked for.
+    public var mustCallTool: Bool
     public var items: [OperatorItem]
 
-    public init(effort: OperatorEffort = .quick, instructions: String, tools: [ToolDefinition], items: [OperatorItem]) {
+    public init(
+        effort: OperatorEffort = .quick, instructions: String, tools: [ToolDefinition], mustCallTool: Bool = false,
+        items: [OperatorItem]
+    ) {
         self.effort = effort
         self.instructions = instructions
         self.tools = tools
+        self.mustCallTool = mustCallTool
         self.items = items
     }
 }
