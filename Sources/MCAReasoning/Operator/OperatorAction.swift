@@ -8,7 +8,9 @@ import MCASensing
 /// Points and rectangles are on the picture the model was shown; mapping them onto
 /// the desktop needs the ``ScreenView`` that picture came from.
 public enum OperatorAction: Sendable, Equatable {
-    case click(target: String, at: CGPoint, button: MouseButton, count: Int, effect: OperatorEffect)
+    /// `holding` is the keys held down meanwhile, as in "cmd+shift".
+    case click(target: String, at: CGPoint, button: MouseButton, count: Int, effect: OperatorEffect, holding: String = "")
+    case hover(target: String, at: CGPoint)
     case drag(target: String, from: CGPoint, to: CGPoint, effect: OperatorEffect)
     case type(text: String, replacing: Bool, submitting: Bool, effect: OperatorEffect)
     case press(keys: String, effect: OperatorEffect)
@@ -20,6 +22,7 @@ public enum OperatorAction: Sendable, Equatable {
     case wait(seconds: Double)
     case pointOut([Mark])
     case search(String)
+    case readMeeting
 
     public struct Mark: Sendable, Equatable {
         public var rect: CGRect
@@ -39,8 +42,8 @@ public enum OperatorAction: Sendable, Equatable {
     /// followed by a look at the result.
     var isInput: Bool {
         switch self {
-        case .click, .drag, .type, .press, .scroll, .openApp, .openURL: true
-        case .zoom, .look, .wait, .pointOut, .search: false
+        case .click, .hover, .drag, .type, .press, .scroll, .openApp, .openURL: true
+        case .zoom, .look, .wait, .pointOut, .search, .readMeeting: false
         }
     }
 
@@ -57,7 +60,9 @@ public enum OperatorAction: Sendable, Equatable {
                 target: read.optionalText("target") ?? "", at: try read.point("x", "y"),
                 button: read.optionalText("button") == "right" ? .right : .left,
                 // Clamped first: a number too large for an Int is a crash.
-                count: Int(min(max(read.optionalNumber("count") ?? 1, 1), 3)), effect: read.effect)
+                count: Int(min(max(read.optionalNumber("count") ?? 1, 1), 3)), effect: read.effect,
+                holding: Self.modifiers.first { $0 == read.optionalText("modifiers") } ?? "")
+        case "hover": self = .hover(target: read.optionalText("target") ?? "", at: try read.point("x", "y"))
         case "drag":
             self = .drag(
                 target: read.optionalText("target") ?? "", from: try read.point("from_x", "from_y"),
@@ -80,6 +85,7 @@ public enum OperatorAction: Sendable, Equatable {
             guard !marks.isEmpty else { throw Malformed(description: "point_out needs at least one mark.") }
             self = .pointOut(try marks.prefix(8).map { Mark(rect: try $0.rect(), label: $0.optionalText("label") ?? "") })
         case "search_web": self = .search(try read.text("query"))
+        case "read_meeting": self = .readMeeting
         default: throw Malformed(description: "There is no tool named \(call.name).")
         }
     }
@@ -117,12 +123,17 @@ public enum OperatorAction: Sendable, Equatable {
 
     // MARK: - Tools
 
+    private static let modifiers = ["cmd", "shift", "option", "ctrl", "cmd+shift"]
+
     /// - Parameters:
     ///   - picture: size of the picture the coordinates refer to, spelled out because
     ///     models are markedly more accurate when told it.
     ///   - displays: how many displays there are. The tool for switching between them
     ///     exists only when there is something to switch to.
-    public static func tools(coordinates: OperatorCoordinateSpace, picture: CGSize, displays: Int) -> [ToolDefinition] {
+    ///   - hasMeeting: whether there is a meeting to read about, going on or just over.
+    public static func tools(
+        coordinates: OperatorCoordinateSpace, picture: CGSize, displays: Int, hasMeeting: Bool = false
+    ) -> [ToolDefinition] {
         let where_ = switch coordinates {
         case .pixels: "x and y are pixels of the latest screenshot (\(Int(picture.width))x\(Int(picture.height)))"
         case .normalized1000: "x and y are positions on the latest screenshot from 0 to 1000 (left to right, top to bottom)"
@@ -144,11 +155,18 @@ public enum OperatorAction: Sendable, Equatable {
                 "x": integer, "y": integer,
                 "button": ["type": "string", "enum": ["left", "right"]],
                 "count": described("integer", "1, or 2 for a double click, or 3 to select a line."),
+                "modifiers": [
+                    "type": "string", "enum": ["none"] + modifiers,
+                    "description": "Keys held down: cmd adds to a selection or opens a link in a new tab, shift selects up to here.",
+                ],
                 "effect": effect,
             ]),
             tool("type_text", "Enter text into the field that has the keyboard; click the field first if none does. Line breaks stay line breaks.", [
                 "text": string,
-                "replace": described("boolean", "true replaces everything in the field, false adds at the insertion point."),
+                "replace": described(
+                    "boolean",
+                    "true replaces everything in the field, false adds at the insertion point. In a spreadsheet always false: "
+                        + "typing over a cell clicked once replaces it."),
                 "submit": described("boolean", "Press Return afterwards."),
                 "effect": shortEffect,
             ]),
@@ -161,6 +179,9 @@ public enum OperatorAction: Sendable, Equatable {
             tool("drag", "Press at one point, move, and release at another.", [
                 "target": described("string", "What is dragged."),
                 "from_x": integer, "from_y": integer, "to_x": integer, "to_y": integer, "effect": shortEffect,
+            ]),
+            tool("hover", "Move the pointer onto a point without clicking, for menus and buttons that only appear then.", [
+                "target": described("string", "What is pointed at."), "x": integer, "y": integer,
             ]),
             tool("open_app", "Open an app, or bring it to the front, by its name.", ["name": string]),
             tool("open_url", "Open a web address in the default browser.", ["url": string]),
@@ -180,6 +201,11 @@ public enum OperatorAction: Sendable, Equatable {
         ]
         if displays > 1 {
             tools.append(tool("look_at_display", "Look at another display. There are \(displays), numbered from the left.", ["number": integer]))
+        }
+        if hasMeeting {
+            tools.append(tool(
+                "read_meeting",
+                "Read the notes and the transcript of the meeting the user is in or has just left. Use it when they refer to it.", [:]))
         }
         return tools
     }

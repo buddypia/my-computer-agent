@@ -84,7 +84,7 @@ public final class MeetingPanelModel {
 
     public init() {}
 
-    var transcript: String {
+    public var transcript: String {
         lines.map { "\($0.startedAt.formatted(date: .omitted, time: .standard)) \(Self.name(of: $0.speaker)): \($0.text)" }
             .joined(separator: "\n")
     }
@@ -128,19 +128,6 @@ public final class MeetingPanel {
     }
 
     public func hide() { window?.orderOut(nil) }
-
-    /// Called before the operator clicks. Returns once a click there reaches what is underneath.
-    public func makeWay(for quartz: CGPoint) async {
-        guard let window, window.isVisible, let primary = NSScreen.screens.first?.frame.height,
-              window.frame.contains(AgentCursorGeometry.cocoaPoint(quartz, primaryHeight: primary)) else { return }
-        window.ignoresMouseEvents = true
-        Task {
-            try? await Task.sleep(for: .milliseconds(600))
-            window.ignoresMouseEvents = false
-        }
-        // The window server learns of it with the next pass of the run loop.
-        try? await Task.sleep(for: .milliseconds(30))
-    }
 
     private func makeWindow() -> NSPanel {
         let panel = MeetingWindow(
@@ -214,7 +201,7 @@ struct MeetingPanelView: View {
                 }
                 if !model.isCompact {
                     Divider()
-                    LatestWords(lines: model.lines, isExpanded: $showsTranscript)
+                    LatestWords(model: model, isExpanded: $showsTranscript)
                     MeetingButtons(ask: model.onAsk)
                 }
             case .finishing, .finished: MeetingMinutes(model: model)
@@ -278,12 +265,12 @@ private struct Suggestions: View {
     }
 
     private var waiting: String {
-        model.automation == .manual
-            ? localized("Press a button below when you need words.", "困ったら、下のボタンを押してください。", "필요할 때 아래 버튼을 누르세요.")
-            : localized(
+        model.automation.suggestsReplies
+            ? localized(
                 "Listening. When you are asked something, what to say shows up here.",
                 "聞いています。質問されると、ここに返答の案が出ます。",
                 "듣고 있습니다. 질문을 받으면 여기에 답변 제안이 나타납니다.")
+            : localized("Press a button below when you need words.", "困ったら、下のボタンを押してください。", "필요할 때 아래 버튼을 누르세요.")
     }
 }
 
@@ -335,11 +322,11 @@ private struct MeetingHeader: View {
     private var options: some View {
         Menu {
             Toggle(localized("Suggest replies by itself", "質問されたら自動で返答案を出す", "질문을 받으면 자동으로 답변 제안"), isOn: Binding(
-                get: { model.automation != .manual },
-                set: { model.automation = $0 ? .questions : .manual; model.onPreferences() }))
+                get: { model.automation.suggestsReplies },
+                set: { model.automation = .init(suggestsReplies: $0, findsTerms: model.automation.findsTerms); model.onPreferences() }))
             Toggle(localized("Look up terms by itself", "知らなそうな用語を自動で調べる", "모를 만한 용어를 자동으로 찾기"), isOn: Binding(
-                get: { model.automation == .questionsAndTerms },
-                set: { model.automation = $0 ? .questionsAndTerms : .questions; model.onPreferences() }))
+                get: { model.automation.findsTerms },
+                set: { model.automation = .init(suggestsReplies: model.automation.suggestsReplies, findsTerms: $0); model.onPreferences() }))
             MeetingKind(model: model)
             Button(localized("About you and the meeting…", "あなたと会議について…", "나와 회의에 대해…")) { model.isEditingAbout = true }
             Divider()
@@ -400,6 +387,14 @@ private struct MeetingKind: View {
             Text(localized("Online", "オンライン", "온라인")).tag(false)
             Text(localized("In one room", "対面", "대면")).tag(true)
         }
+        SpokenLanguage(model: model)
+    }
+}
+
+private struct SpokenLanguage: View {
+    @Bindable var model: MeetingPanelModel
+
+    var body: some View {
         Picker(localized("Language", "会議の言語", "회의 언어"), selection: Binding(
             get: { model.language }, set: { model.language = $0; model.onPreferences() })) {
             ForEach(Language.allCases, id: \.self) { Text($0.endonym).tag($0) }
@@ -612,12 +607,14 @@ private struct TermRow: View {
     }
 }
 
-/// The last few words, to see that they were understood.
+/// The last few words, to see that they were understood. When they were not, the language is
+/// the first thing to look at, so it stands next to them.
 private struct LatestWords: View {
-    let lines: [MeetingLine]
+    let model: MeetingPanelModel
     @Binding var isExpanded: Bool
 
     var body: some View {
+        let lines = model.lines
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 if isExpanded {
@@ -635,6 +632,9 @@ private struct LatestWords: View {
             }
             .font(.system(size: 12))
             Spacer(minLength: 0)
+            SpokenLanguage(model: model)
+                .labelsHidden().pickerStyle(.menu).controlSize(.small).fixedSize()
+                .help(localized("What is spoken in the meeting", "会議で話されている言語", "회의에서 쓰는 언어"))
             RoundButton(
                 symbol: isExpanded ? "chevron.down" : "chevron.up",
                 label: isExpanded ? localized("Back to the suggestions", "提案に戻る", "제안으로 돌아가기")
@@ -715,6 +715,8 @@ private struct MeetingMinutes: View {
                 CopyButton(title: localized("Copy the notes", "メモをコピー", "메모 복사"), text: model.minutes)
                 CopyButton(title: localized("Copy the transcript", "書き起こしをコピー", "받아쓴 내용 복사"), text: model.transcript)
                 Spacer(minLength: 0)
+                Button(localized("Next meeting", "次の会議を始める", "다음 회의 시작"), action: model.onStart)
+                    .help(localized("Replaces these notes", "このメモは消えます", "이 메모는 사라집니다"))
             }
             .buttonStyle(SmallButtonStyle(isTall: true))
             .padding(14)

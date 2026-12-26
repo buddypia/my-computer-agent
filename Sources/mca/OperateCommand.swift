@@ -4,6 +4,7 @@ import AVFoundation
 import Foundation
 import MCACore
 import MCAPerception
+import MCAPresentation
 import MCAReasoning
 import MCASensing
 import os
@@ -19,6 +20,8 @@ enum OperateCommand {
         /// Everything except this app is left out of the pictures and refuses input.
         var onlyBundleID: String?
         var keyFromStandardInput = false
+        /// Agrees to everything that would be asked about, except to spend money.
+        var agrees = false
         /// Writes down every step, and every picture as the model saw it.
         var traceFolder: URL?
         /// Plays a recording into the speech listener, in real time and without a sound.
@@ -32,6 +35,7 @@ enum OperateCommand {
                 case "--check": check = true
                 case "--only": onlyBundleID = rest.popFirst()
                 case "--key-from-stdin": keyFromStandardInput = true
+                case "--yes": agrees = true
                 case "--trace": traceFolder = rest.popFirst().map { URL(filePath: $0) }
                 case "--hear": recording = rest.popFirst().map { URL(filePath: $0) }
                 default: instructions.append(argument)
@@ -54,13 +58,19 @@ enum OperateCommand {
             print("""
                 usage: mca operate --check
                        mca operate --hear <recording>
-                       mca operate [--only <bundle id>] [--trace <folder>] [--key-from-stdin] <instruction> [<instruction> …]
+                       mca operate [--yes] [--only <bundle id>] [--trace <folder>] [--key-from-stdin] <instruction> [<instruction> …]
+
+                Asks here before it sends, deletes, installs, allows or runs something. --yes agrees to all of that,
+                and not to spending money. Escape twice, or the mouse, stops it.
                 """)
             exit(2)
         }
         let key = options.keyFromStandardInput ? readLine(strippingNewline: true) : nil
         if let only = options.onlyBundleID {
-            ScreenCapturer.processWideExclusion = { bundleID, _ in bundleID != only }
+            let excluded = ScreenCapturer.processWideExclusion
+            ScreenCapturer.processWideExclusion = { bundleID, title in
+                bundleID != only || excluded?(bundleID, title) == true
+            }
         }
         // A real application rather than a blocked main thread: entering text and noticing
         // the user both depend on the main run loop.
@@ -112,19 +122,33 @@ enum OperateCommand {
     private static func operate(_ options: Options, key: String?) async {
         let log = stopwatch()
         let socket = OpenAIResponsesSocket { key ?? CredentialStore().key(for: "openai-compatible") }
+        let monitor = HumanInputMonitor()
         let session = OperatorSession(
             model: options.traceFolder.map { TracingModel(model: socket, folder: $0, log: log) } ?? socket,
-            desktop: MacDesktop(), settings: .init(actsWithoutAsking: true),
-            confirm: { request in
-                print("confirm: \(request.effect) \(request.kind) \(request.action)")
-                return true
+            desktop: MacDesktop(), settings: .init(actsWithoutAsking: false),
+            confirm: { @MainActor request in
+                log("confirm: \(request.effect) \(request.action)")
+                if options.agrees, request.effect != .pay { return true }
+                // Going to the terminal to answer is not taking over.
+                monitor.setOperating(false)
+                defer { monitor.setOperating(true) }
+                return await ask(OperatorWords.question(request))
             },
             emit: { log("\($0)") })
-        let monitor = HumanInputMonitor()
-        monitor.onTakeover = {
-            log("the user took over")
-            exit(3)
+        // Lets go of the mouse and the keyboard first, unless that takes too long.
+        let end: @MainActor (String) -> Void = { why in
+            log(why)
+            Task {
+                await session.close()
+                exit(3)
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                exit(3)
+            }
         }
+        monitor.onTakeover = { end("the user took over") }
+        monitor.onDoubleEscape = { end("stopped") }
         monitor.start()
         await session.getReady()
         for instruction in options.instructions {
@@ -136,6 +160,28 @@ enum OperateCommand {
         }
         await session.close()
         try? await Task.sleep(for: .milliseconds(100))
+    }
+
+    /// Without a terminal there is nobody to say yes.
+    private static func ask(_ question: OperatorPillModel.Question) async -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication
+        print("\(question.title)\n\(question.detail)\n[y/N] ", terminator: "")
+        fflush(stdout)
+        guard isatty(STDIN_FILENO) == 1 else {
+            print("no")
+            return false
+        }
+        let answer = await withCheckedContinuation { reply in
+            DispatchQueue.global().async { reply.resume(returning: readLine()) }
+        }
+        guard answer?.lowercased().hasPrefix("y") == true else { return false }
+        // What they agreed to is for the app that was in front before they came here.
+        if let front, front != NSWorkspace.shared.frontmostApplication {
+            AXUIElementSetAttributeValue(
+                AXUIElementCreateApplication(front.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return true
     }
 
     /// The permissions and the key, read without raising a single dialog.

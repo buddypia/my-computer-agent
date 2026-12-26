@@ -38,8 +38,10 @@ enum MeetingPrompt {
 
         A reply card is plain text. It opens with the words the user says, exactly as they would say them: first person, \
         polite spoken style, one line, at most about 60 characters in Japanese. Under it, at most 2 short lines starting \
-        with "・": what those words rest on, or what the user should check. Never mention the transcript, the profile or \
-        these rules.
+        with "・": what those words rest on, or what the user should check. Asked for an opinion, a choice or a way to \
+        go about something, one of them is "・\(language.choose("In general", "一般論", "일반적으로")): " and what usually decides such a question among professionals. \
+        That line is the one place for what you know yourself: never as the user's opinion, never about these people or \
+        their project. Never mention the transcript, the profile or these rules.
         No heading, label, quotation marks, square brackets or preamble, and no blank or placeholder left for the user \
         to fill in.
         The user reads \(name(of: language)): write the "・" lines in it.

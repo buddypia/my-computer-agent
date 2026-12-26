@@ -58,22 +58,42 @@ public struct OperatorActionFacts: Sendable, Equatable {
     public var buttons: [String]
     /// The presses about to be sent, as ``KeyChords`` spells them.
     public var chords: [String]
-    /// The app that has the keyboard.
+    /// The app that gets the input, by its identifier and by the name the user knows.
     public var bundleID: String?
+    public var app: String?
+    /// The title of the window that gets it.
+    public var window: String?
     /// Whether the keyboard is in a field of several lines on a web page. Return sends
     /// the message in nearly every chat on the web.
     public var isWebComposer: Bool
+    /// What is in the field Return is pressed in, or the end of it.
+    public var text: String?
 
     public init(
         declared: OperatorEffect, labels: [String] = [], buttons: [String] = [], chords: [String] = [],
-        bundleID: String? = nil, isWebComposer: Bool = false
+        bundleID: String? = nil, app: String? = nil, window: String? = nil, isWebComposer: Bool = false, text: String? = nil
     ) {
         self.declared = declared
         self.labels = labels
         self.buttons = buttons
         self.chords = chords
         self.bundleID = bundleID
+        self.app = app
+        self.window = window
         self.isWebComposer = isWebComposer
+        self.text = text
+    }
+
+    /// Whether the input would still do the same thing in the same place.
+    public func isSame(as other: OperatorActionFacts) -> Bool {
+        var (mine, theirs) = (self, other)
+        (mine.window, theirs.window) = (nil, nil)
+        return mine == theirs && isInSameWindow(as: other)
+    }
+
+    /// By the letters of the title. Unread counts and times in it change by themselves.
+    public func isInSameWindow(as other: OperatorActionFacts) -> Bool {
+        bundleID == other.bundleID && window?.filter(\.isLetter) == other.window?.filter(\.isLetter)
     }
 
     public var effect: OperatorEffect {

@@ -61,18 +61,27 @@ public struct ScreenObserver: Sendable {
         try encode(await capture(displayID), of: displayID)
     }
 
-    /// A window the user has hidden opened or closed while the picture was being taken, and
-    /// the capturer threw the picture away. The next one is fine.
     private func capture(_ displayID: CGDirectDisplayID, with capturer: ScreenCapturer? = nil) async throws -> CGImage {
         let capturer = capturer ?? self.capturer
-        for _ in 0..<3 {
+        for pause in [80, 200, 500] {
             do {
                 return try await capturer.captureDisplay(displayID: displayID, excluding: Self.isOwnWindow)
-            } catch ScreenCapturer.CaptureError.excluded {
-                try await Task.sleep(for: .milliseconds(80))
+            } catch let error as ScreenCapturer.CaptureError where Self.isPassing(error) {
+                try await Task.sleep(for: .milliseconds(pause))
             }
         }
         return try await capturer.captureDisplay(displayID: displayID, excluding: Self.isOwnWindow)
+    }
+
+    /// Whether the next picture is probably fine. A window the user has hidden opened or closed
+    /// while this one was being taken, or a busy system refused to begin.
+    private static func isPassing(_ error: ScreenCapturer.CaptureError) -> Bool {
+        switch error {
+        case .excluded, .captureFailed: true
+        // What the capturer says whenever it cannot list the windows.
+        case .permissionDenied: CGPreflightScreenCaptureAccess()
+        default: false
+        }
     }
 
     /// The model must not see the operator's own panels and click on them.

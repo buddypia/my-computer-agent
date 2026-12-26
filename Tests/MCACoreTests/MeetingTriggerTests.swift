@@ -135,6 +135,20 @@ struct MeetingTriggerTests {
         #expect(long == .notes)
     }
 
+    @Test("Replies and terms are two switches")
+    func switches() {
+        for replies in [true, false] {
+            for terms in [true, false] {
+                let automation = MeetingTrigger.Automation(suggestsReplies: replies, findsTerms: terms)
+                #expect(automation.suggestsReplies == replies && automation.findsTerms == terms)
+            }
+        }
+        var trigger = MeetingTrigger(automation: .terms)
+        say(&trigger, line(1, String(repeating: "べき等性の担保", count: 6) + "はどうですか"), from: 0)
+        let cues = [trigger.next(at: 4), trigger.next(at: 5)]
+        #expect(cues == [.terms, nil])
+    }
+
     @Test("Terms: only when asked for, with enough new talk from them, twenty seconds apart")
     func terms() {
         let long = String(repeating: "べき等性の担保", count: 6)

@@ -73,11 +73,11 @@ final class OperatorController {
         var actsWithoutAsking: () -> Bool
         /// In a meeting the microphone is taken, and what others say must not start anything.
         var isInMeeting: () -> Bool
+        /// What was said in the running or the last meeting.
+        var meeting: () -> String?
         /// Whoever else is listening lets go of the microphone, and takes it back.
         var borrowMicrophone: () async -> Void
         var returnMicrophone: () async -> Void
-        /// The app's other windows let a click through to what is underneath.
-        var makeWay: (CGPoint) async -> Void
         var openSettings: (SettingsTab) -> Void
     }
 
@@ -90,6 +90,7 @@ final class OperatorController {
     /// A question the session is waiting on.
     private struct Asked {
         let id: UUID
+        let about: SpokenCommand.Question
         let reply: CheckedContinuation<Bool, Never>
         let since = ContinuousClock.now
         let countdown: Double?
@@ -238,6 +239,7 @@ final class OperatorController {
             model: engine.model,
             desktop: MacDesktop(makeWay: { [weak self] point in await self?.makeWay(for: point) }),
             settings: .init(actsWithoutAsking: environment.actsWithoutAsking()),
+            meeting: { @MainActor [weak self] in self?.environment.meeting() },
             confirm: { [weak self] request in await self?.confirm(request) ?? false },
             emit: { [signals] in signals.yield(.event($0)) })
         return session
@@ -246,7 +248,6 @@ final class OperatorController {
     private func makeWay(for point: CGPoint) async {
         panels.follow(point)
         await panels.makeWay(for: point)
-        await environment.makeWay(point)
     }
 
     private func retireSession() {
@@ -260,20 +261,23 @@ final class OperatorController {
     /// Something the user said or wrote, in full.
     private func obey(_ words: String, spoken: Bool = false) {
         stayAwhile()
-        switch SpokenCommand.parse(words, awaitingApproval: asked != nil, marksVisible: pill.hasMarks) {
+        switch SpokenCommand.parse(words, answering: asked?.about, marksVisible: pill.hasMarks) {
         case .approve: decide(true, spoken: spoken)
         case .decline: decide(false)
         case .clearMarks: panels.clearMarks()
         case .stop where state.isWorking: stop()
         // People say it twice.
         case .stop where stoppedAt.map { ContinuousClock.now - $0 < .seconds(3) } == true: break
-        // Somebody who says "uh-huh" at what they see has not changed their mind.
+        // Somebody who says "uh-huh" at what they see has not changed their mind, nor asked for anything.
         case .resume where state.isWorking: break
-        case .request(let text) where spoken && state.isWorking && MeetingQuestion.isSmallTalk(text): break
+        case .request(let text) where spoken && MeetingQuestion.isSmallTalk(text) && (state.isWorking || !hasAsked): break
         case .stop, .resume: submit(words)
         case .request(let text): submit(text)
         }
     }
+
+    /// Whether "yes" would answer the last thing it said.
+    private var hasAsked: Bool { pill.answer.map { !$0.isProblem && MeetingQuestion.asks(String($0.text.suffix(80))) } ?? false }
 
     /// Replaces whatever is running: a correction is a request like any other.
     private func submit(_ request: String) {
@@ -367,10 +371,13 @@ final class OperatorController {
         answer(false)
         let question = OperatorWords.question(request)
         let id = question.id
-        let countdown: Double? = if case .countdown(let seconds) = request.kind { seconds } else { nil }
+        let about: SpokenCommand.Question = if case .openURL = request.action { .opening } else { .doing(request.effect) }
+        // Time to read it as well.
+        let reading = min(Double(max(question.detail.count - 80, 0)) / 20, 7.5)
+        let countdown: Double? = if case .countdown(let seconds) = request.kind { seconds + reading } else { nil }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { reply in
-                asked = Asked(id: id, reply: reply, countdown: countdown)
+                asked = Asked(id: id, about: about, reply: reply, countdown: countdown)
                 pill.question = question
                 state.asking = question.canBeSpoken
                     ? localized("Please check this", "確認してください", "확인해 주세요")
@@ -421,6 +428,12 @@ final class OperatorController {
 
     private func listen() {
         guard !pill.isListening else { return }
+        guard !environment.isInMeeting() else {
+            return report(.init(text: localized(
+                "The meeting assistant has the microphone. Type your request instead.",
+                "マイクは会議アシスタントが使っています。文字で頼んでください。",
+                "마이크는 회의 도우미가 쓰고 있습니다. 글자로 요청해 주세요.")))
+        }
         pill.isListening = true
         show()
         let previous = listening
@@ -493,7 +506,8 @@ final class OperatorController {
     }
 
     private var isUnused: Bool {
-        !state.isWorking && !pill.isListening && !pill.isTyping && pill.answer == nil && state.paused == nil && !pill.hasMarks
+        !state.isWorking && !pill.isListening && !pill.isTyping && pill.draft.isEmpty && pill.answer == nil && state.paused == nil
+            && !pill.hasMarks
     }
 
     // MARK: - Showing
@@ -501,9 +515,13 @@ final class OperatorController {
     private func show() {
         pill.status = state.status
         pill.isWorking = state.isWorking
-        pill.hint = pill.isListening
-            ? localized("What shall I do?", "どうしますか？話しかけてください", "무엇을 할까요? 말씀하세요")
-            : localized("Type or turn on the microphone", "文字かマイクで頼んでください", "글자나 마이크로 요청하세요")
+        pill.hint = if pill.isListening {
+            localized("What shall I do?", "どうしますか？話しかけてください", "무엇을 할까요? 말씀하세요")
+        } else if environment.isInMeeting() {
+            localized("Type what you need", "文字で頼んでください", "글자로 요청하세요")
+        } else {
+            localized("Type or turn on the microphone", "文字かマイクで頼んでください", "글자나 마이크로 요청하세요")
+        }
         // Pointing at things while explaining, or answering a question, is not taking over.
         isOperating = state.isWorking && state.asking == nil && state.hearing == nil && !pill.isTyping
     }

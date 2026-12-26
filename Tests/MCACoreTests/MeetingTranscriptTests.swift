@@ -54,6 +54,16 @@ struct MeetingTranscriptTests {
         #expect(transcript.hear("リリースは来週でいいですか", from: .me, isFinal: true, at: at(30)) != nil)
     }
 
+    @Test("The user repeating what was just said is no echo, which sounds along with it")
+    func repeated() {
+        let question = "リリースは来週の金曜日で大丈夫ですか"
+        var transcript = MeetingTranscript()
+        transcript.hear(question, from: .them, isFinal: true, at: at(0), endedAt: at(2))
+        #expect(transcript.hear("リリースは来週の金曜日", from: .me, isFinal: true, at: at(1), endedAt: at(2.2)) == nil)
+        #expect(transcript.hear("リリースは来週の金曜日", from: .me, isFinal: true, at: at(2.6), endedAt: at(4)) != nil)
+        #expect(transcript.lines.first?.endedAt == at(2))
+    }
+
     @Test("The tail is cut from the old end and marks what is still being said")
     func tail() {
         var transcript = MeetingTranscript()

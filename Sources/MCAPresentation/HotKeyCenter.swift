@@ -64,9 +64,9 @@ public enum HotKeyAction: String, CaseIterable, Sendable, Codable {
                 "화면에 대한 질문이나 시킬 일을 글자로 입력합니다. 말로 할 때와 같은 대화가 이어집니다.")
         case .meeting:
             return localized(
-                "Starts listening to a meeting, or ends it and shows the notes.",
-                "会議の聞き取りを始めます。もう一度押すと終了し、議事メモを表示します。",
-                "회의를 듣기 시작합니다. 다시 누르면 끝내고 회의 메모를 보여줍니다.")
+                "Starts listening to a meeting. Pressed again, it ends the meeting and shows the notes, from where the next one starts.",
+                "会議の聞き取りを始めます。もう一度押すと終了して議事メモを表示します。次の会議はメモの画面から始めます。",
+                "회의를 듣기 시작합니다. 다시 누르면 끝내고 회의 메모를 보여줍니다. 다음 회의는 메모 화면에서 시작합니다.")
         case .meetingReply:
             return localized(
                 "During a meeting: suggests an answer to what was just said.",
@@ -307,6 +307,7 @@ public final class HotKeyCenter {
     // MARK: - Persistence
 
     private func load() {
+        var unset: [HotKeyAction] = []
         for action in HotKeyAction.allCases {
             if defaults.bool(forKey: Self.clearedKey(for: action)) {
                 continue
@@ -315,8 +316,13 @@ public final class HotKeyCenter {
                let chord = try? JSONDecoder().decode(GlobalHotKey.Chord.self, from: data) {
                 bindings[action] = chord
             } else {
-                bindings[action] = action.defaultChord
+                unset.append(action)
             }
+        }
+        // The default of an action that came with an update must not take a chord the user has
+        // given to something else.
+        for action in unset where owner(of: action.defaultChord, excluding: action) == nil {
+            bindings[action] = action.defaultChord
         }
     }
 }

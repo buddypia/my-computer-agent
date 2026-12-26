@@ -131,6 +131,9 @@ final class Meeting {
         model.minutes = MeetingWords.minutes(notes, terms: terms, from: model.since, to: end)
     }
 
+    /// The notes as they are while the meeting goes on.
+    var notesSoFar: String { MeetingWords.minutes(notes, terms: [], from: model.since, to: Date()) }
+
     /// The user changed what is spoken, where, or what the assistant knows about them.
     func adapt(listensAnew: Bool) {
         trigger.automation = model.automation
@@ -187,7 +190,8 @@ final class Meeting {
             let line = transcript.hear(words, from: speaker, isFinal: false, at: begunAt[speaker] ?? Date())
             if speaker == .me, line != nil { trigger.userIsHeard() }
         case .said(let words):
-            let line = transcript.hear(words, from: speaker, isFinal: true, at: begunAt[speaker] ?? Date())
+            let line = transcript.hear(
+                words, from: speaker, isFinal: true, at: begunAt[speaker] ?? Date(), endedAt: Date() - Self.lag)
             begunAt[speaker] = Date()
             if let line { trigger.heard(line, at: now) }
         case .ended:

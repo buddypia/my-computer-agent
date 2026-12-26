@@ -2,7 +2,16 @@ import Foundation
 
 /// When to speak up without being asked. A pure state machine: time comes in as a parameter.
 public struct MeetingTrigger: Sendable {
-    public enum Automation: String, Sendable, Codable, CaseIterable { case manual, questions, questionsAndTerms }
+    public enum Automation: String, Sendable, Codable, CaseIterable {
+        case manual, questions, terms, questionsAndTerms
+
+        public init(suggestsReplies: Bool, findsTerms: Bool) {
+            self = suggestsReplies ? (findsTerms ? .questionsAndTerms : .questions) : (findsTerms ? .terms : .manual)
+        }
+
+        public var suggestsReplies: Bool { self == .questions || self == .questionsAndTerms }
+        public var findsTerms: Bool { self == .terms || self == .questionsAndTerms }
+    }
     public enum Cue: Sendable, Equatable { case reply(to: MeetingLine), terms, notes }
 
     static let pauseAfterQuestion: TimeInterval = 0.5
@@ -98,7 +107,7 @@ public struct MeetingTrigger: Sendable {
             notesSince = now
             return .notes
         }
-        if automation == .questionsAndTerms, newFromThem >= 40, lastTerms.map({ now - $0 >= 20 }) ?? true {
+        if automation.findsTerms, newFromThem >= 40, lastTerms.map({ now - $0 >= 20 }) ?? true {
             newFromThem = 0
             lastTerms = now
             return .terms
@@ -115,7 +124,7 @@ public struct MeetingTrigger: Sendable {
     }
 
     private mutating func reply(at now: TimeInterval) -> Cue? {
-        guard automation != .manual, let waiting = pending else { return nil }
+        guard automation.suggestsReplies, let waiting = pending else { return nil }
         let quietSince = themStoppedAt ?? waiting.heardAt
         guard now - max(quietSince, waiting.heardAt) <= Self.staleAfter else {
             pending = nil

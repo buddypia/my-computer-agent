@@ -69,6 +69,8 @@ public final class OperatorPillModel {
     public var hasMarks = false
     /// The text field covers the bar while it is open.
     public internal(set) var isTyping = false
+    /// Kept when the field closes because the user looked something up in another window.
+    public internal(set) var draft = ""
     /// The part of the panel that is not transparent, in the panel's own coordinates, y down.
     var content = CGRect.zero
 
@@ -96,7 +98,7 @@ struct OperatorPillView: View {
             OperatorBar(model: model)
                 .opacity(model.isTyping ? 0 : 1)
             if let question = model.question {
-                QuestionCard(question: question, answer: model.onAnswer)
+                QuestionCard(question: question, isListening: model.isListening, answer: model.onAnswer)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .id(question.id)
             } else if let answer = model.answer {
@@ -333,16 +335,23 @@ private struct AnswerCard: View {
 
 private struct QuestionCard: View {
     let question: OperatorPillModel.Question
+    let isListening: Bool
     let answer: (Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(question.title).font(.system(size: 15, weight: .semibold))
-                Text(question.detail).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(4)
+                // All of it can be read: the part that was cut off would be the part that matters.
+                ViewThatFits(in: .vertical) {
+                    detail
+                    ScrollView { detail }
+                }
+                .frame(maxHeight: 200)
+                .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                if question.canBeSpoken {
+                if question.canBeSpoken, isListening {
                     Label(localized("Or say yes or no", "「はい」「いいえ」でも答えられます", "‘네’ ‘아니요’로도 답할 수 있어요"), systemImage: "mic")
                         .font(.system(size: 12)).foregroundStyle(.tertiary)
                 }
@@ -368,12 +377,16 @@ private struct QuestionCard: View {
         .background { PanelBackground(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), isActive: true) }
         .accessibilityElement(children: .contain)
     }
+
+    private var detail: some View {
+        Text(question.detail).font(.system(size: 13)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 // MARK: - Typing
 
 struct OperatorInputView: View {
-    @State private var text = ""
+    @Bindable var model: OperatorPillModel
     @FocusState private var isFocused: Bool
     let prompt: String
     let submit: (String) -> Void
@@ -384,7 +397,7 @@ struct OperatorInputView: View {
             Image(systemName: "sparkles").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(AgentCursorStyle.gradient))
-            TextField(prompt, text: $text, axis: .vertical)
+            TextField(prompt, text: $model.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .lineLimit(1...5)
@@ -405,11 +418,11 @@ struct OperatorInputView: View {
         .onAppear { isFocused = true }
     }
 
-    private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var text: String { model.draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isEmpty: Bool { text.isEmpty }
 
     private func send() {
-        guard !isEmpty else { return }
-        submit(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        if !isEmpty { submit(text) }
     }
 }
 

@@ -184,6 +184,18 @@ struct HotKeyCenterTests {
         #expect(duplicated == [.ask])
     }
 
+    /// An update brings an action whose default the user has long given to something else.
+    @Test("a new action does not take a chord that is in use")
+    func newDefaultGivesWay() throws {
+        let defaults = try makeDefaults()
+        HotKeyCenter(defaults: defaults).rebind(.toggleCollapse, to: HotKeyAction.meeting.defaultChord)
+
+        let reloaded = HotKeyCenter(defaults: defaults)
+        #expect(reloaded.chord(for: .toggleCollapse) == HotKeyAction.meeting.defaultChord)
+        #expect(reloaded.chord(for: .meeting) == nil)
+        #expect(reloaded.problems[.toggleCollapse] == nil)
+    }
+
     @Test("clearing a shortcut is not reported as a fault")
     func unassignedIsNotAFault() throws {
         let center = HotKeyCenter(defaults: try makeDefaults())

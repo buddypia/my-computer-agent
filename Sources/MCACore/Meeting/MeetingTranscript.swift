@@ -7,13 +7,16 @@ public struct MeetingLine: Sendable, Equatable, Identifiable {
     public var speaker: MeetingSpeaker
     public var text: String
     public var startedAt: Date
+    /// When the voice stopped, once that is known.
+    public var endedAt: Date?
     public var isFinal: Bool
 
-    public init(id: Int, speaker: MeetingSpeaker, text: String, startedAt: Date, isFinal: Bool) {
+    public init(id: Int, speaker: MeetingSpeaker, text: String, startedAt: Date, endedAt: Date? = nil, isFinal: Bool) {
         self.id = id
         self.speaker = speaker
         self.text = text
         self.startedAt = startedAt
+        self.endedAt = endedAt
         self.isFinal = isFinal
     }
 }
@@ -30,7 +33,9 @@ public struct MeetingTranscript: Sendable, Equatable {
     /// Words from one speaker. A non-final text replaces that speaker's previous non-final one.
     /// Returns the line, or nil when it was dropped (empty, or an echo).
     @discardableResult
-    public mutating func hear(_ text: String, from speaker: MeetingSpeaker, isFinal: Bool, at: Date) -> MeetingLine? {
+    public mutating func hear(
+        _ text: String, from speaker: MeetingSpeaker, isFinal: Bool, at: Date, endedAt: Date? = nil
+    ) -> MeetingLine? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !Self.normalized(text).isEmpty else { return nil }
         let unfinished = lines.lastIndex { $0.speaker == speaker && !$0.isFinal }
@@ -38,10 +43,11 @@ public struct MeetingTranscript: Sendable, Equatable {
         if let unfinished {
             line = lines[unfinished]
             line.text = text
+            line.endedAt = endedAt
             line.isFinal = isFinal
         } else {
             lastID += 1
-            line = MeetingLine(id: lastID, speaker: speaker, text: text, startedAt: at, isFinal: isFinal)
+            line = MeetingLine(id: lastID, speaker: speaker, text: text, startedAt: at, endedAt: endedAt, isFinal: isFinal)
         }
 
         if speaker == .me, Self.isEcho(line, of: lines) {
@@ -120,7 +126,11 @@ public struct MeetingTranscript: Sendable, Equatable {
         let said = normalized(mine.text)
         guard said.count >= shortestEcho else { return false }
         let theirs = lines
-            .filter { $0.speaker == .them && abs($0.startedAt.timeIntervalSince(mine.startedAt)) <= echoWindow }
+            .filter { line in
+                line.speaker == .them && abs(line.startedAt.timeIntervalSince(mine.startedAt)) <= echoWindow
+                    // An echo sounds along with the original. After it, the user is repeating it to confirm.
+                    && line.endedAt.map { mine.startedAt.timeIntervalSince($0) < 0.2 } ?? true
+            }
             .map { normalized($0.text) }
         let a = bigrams(said)
         // Also against all of them together: the two channels cut sentences in different places.

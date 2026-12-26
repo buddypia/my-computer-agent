@@ -74,11 +74,10 @@ final class MeetingController {
         if model.phase == .listening { end() } else if panel.isVisible { panel.hide() } else { open() }
     }
 
-    /// Starts a meeting, after an introduction the first time.
+    /// Starts a meeting, after an introduction the first time. The next one is started from the
+    /// panel: it takes the place of the last one's notes, and there is no other copy of them.
     func open() {
-        switch model.phase {
-        case .listening, .finishing: break
-        case .introducing, .finished:
+        if model.phase == .introducing {
             if preferences.isIntroduced { start() } else { introduce() }
         }
         panel.show()
@@ -90,7 +89,11 @@ final class MeetingController {
 
     func showNotes() { if hasNotes { panel.show() } }
 
-    func makeWay(for point: CGPoint) async { await panel.makeWay(for: point) }
+    /// What was said in the running or the last meeting, and what came of it.
+    var record: String? {
+        guard !model.lines.isEmpty else { return nil }
+        return "\(meeting?.notesSoFar ?? model.minutes)\n\n\(model.transcript.suffix(12_000))"
+    }
 
     func shutDown() async {
         if model.phase == .listening { await meeting?.abandon() }

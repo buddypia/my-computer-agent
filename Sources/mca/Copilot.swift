@@ -169,16 +169,16 @@ final class Copilot {
             return self.hudState.isStreaming || self.activeAutonomousTask != nil || self.screenOperator.isWorking
         },
         // The operator's pill has a stop button of its own.
-        isStopShownElsewhere: { [weak self] in self?.screenOperator.isOpen == true },
+        isStopShownElsewhere: { [weak self] in self?.screenOperator.isWorking == true },
         onStop: { [weak self] in self?.cancelActiveTask() })
     /// Who the user talks to: sees the screen, answers about it and operates it.
     private lazy var screenOperator: OperatorController = .init(environment: .init(
         makeEngine: { [weak self] in self.flatMap { OperatorEngine.available(from: $0.router) } },
         actsWithoutAsking: { [weak self] in self?.configuration.autoApproveActions == true },
         isInMeeting: { [weak self] in self?.meetings.since != nil },
+        meeting: { [weak self] in self?.meetings.record },
         borrowMicrophone: { [weak self] in await self?.lendMicrophone() },
         returnMicrophone: { [weak self] in await self?.takeBackMicrophone() },
-        makeWay: { [weak self] point in await self?.meetings.makeWay(for: point) },
         openSettings: { [weak self] tab in self?.openSettings(tab: tab) }))
     /// Listens to meetings, and helps in them.
     private lazy var meetings: MeetingController = .init(environment: .init(
@@ -187,8 +187,13 @@ final class Copilot {
         borrowMicrophone: { [weak self] in
             await self?.screenOperator.yieldMicrophone()
             await self?.lendMicrophone()
+            // Its transcriber may be one that sends the sound away.
+            await self?.stopSystemTap()
         },
-        returnMicrophone: { [weak self] in await self?.takeBackMicrophone() },
+        returnMicrophone: { [weak self] in
+            await self?.takeBackMicrophone()
+            await self?.resumeSystemTap()
+        },
         openSettings: { [weak self] tab in self?.openSettings(tab: tab) }))
     /// How many others are listening by themselves. Two engines on one microphone leave
     /// one of them deaf, so this one stays off while there are any.
@@ -1443,6 +1448,23 @@ final class Copilot {
         if configuration.alwaysListening || meetingSessionAudioActive { await startMicrophone() }
     }
 
+    private func resumeSystemTap() async {
+        if systemTap == nil, configuration.alwaysListening || meetingSessionAudioActive { await startSystemTap() }
+    }
+
+    /// Whether the meeting assistant has the microphone. Says so if it has.
+    private func isMicrophoneTaken() -> Bool {
+        guard microphoneLoans > 0 else { return false }
+        hudState.present(HUDCard(
+            title: localized("The microphone is in use", "マイクは使用中です", "마이크를 사용 중입니다"),
+            body: localized(
+                "The meeting assistant is listening. End the meeting first.",
+                "会議アシスタントが聞き取っています。先に会議を終了してください。",
+                "회의 도우미가 듣고 있습니다. 먼저 회의를 종료하세요."),
+            severity: .warning))
+        return true
+    }
+
     private func startMicrophone() async {
         guard microphoneLoans == 0 else { return }
         // Re-entrant: the switch and a voice conversation can both ask for the
@@ -1487,6 +1509,8 @@ final class Copilot {
     }
 
     private func startSystemTap(specificTap: SystemAudioTap? = nil) async {
+        // The meeting assistant hears the others by itself, and nothing of it leaves this Mac as sound.
+        guard meetings.since == nil else { return }
         let tap = specificTap ?? SystemAudioTap()
         do {
             // Same reasoning as the microphone: creating a process tap and its
@@ -2164,7 +2188,7 @@ final class Copilot {
     }
 
     private func beginVoiceSession() async {
-        guard hudState.voicePhase == .off, liveSession == nil else { return }
+        guard hudState.voicePhase == .off, liveSession == nil, !isMicrophoneTaken() else { return }
 
         guard let key = CredentialStore().key(for: "gemini") else {
             hudState.present(HUDCard(
@@ -2291,7 +2315,7 @@ final class Copilot {
     /// phase moves — a mode that says "listening" while the speech model failed
     /// to install is the same lie as a connected session with a dead microphone.
     private func beginDictationSession() async {
-        guard hudState.voicePhase == .off, dictation == nil else { return }
+        guard hudState.voicePhase == .off, dictation == nil, !isMicrophoneTaken() else { return }
 
         hudState.voicePhase = .connecting
         hudState.clearVoiceTranscript()

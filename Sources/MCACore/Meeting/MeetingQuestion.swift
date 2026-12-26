@@ -45,10 +45,15 @@ public enum MeetingQuestion {
         #"(까|까요|나요|가요|은가요|죠|지요|래요|을래|어때|어때요)$|알려|부탁|주세요|주시겠|어떻게 생각"#,
     ]
 
+    /// "これまで" and "ここ数日" are about time.
     private static let screenWords = """
-        この(グラフ|図|表|ページ|画面|数字|チャート)|こちらの(図|表|グラフ)|画面|スライド|資料|\
-        \\b(this|the) (slide|chart|graph|table|diagram|figure)\\b|\\bon (the |my )?screen\\b|\
-        화면|슬라이드|자료|그래프|이 (표|그림)
+        この(グラフ|図|表|ページ|画面|数字|チャート|部分|箇所|ところ|行|列|項目)|こちらの(図|表|グラフ|数字)|画面|スライド|資料|\
+        これ(?!から|まで|以上|以降|以外|ら)|ここ(?!数|最近|まで|から|ろ|[0-9０-９一二三])|こっち|見え(て|ます|ない)|見てもら|見てくだ|\
+        見ていただ|ご覧|共有して|映って|表示され|\
+        \\b(this|the|that) (slide|chart|graph|table|diagram|figure|page|number|part|row|column|line)\\b|\
+        \\b(on|see|share|sharing) (the |my |your )?screen\\b|\\blook(ing)? at (this|the|my|that|what)\\b|\
+        \\bsee (this|my|here|what i)\\b|\\bthis one\\b|\\b(right|over|up|down) here\\b|\
+        화면|슬라이드|자료|그래프|이 (표|그림|부분|숫자|줄)|이거|이것|여기(?!까지)|보이(시|나|는|세요|죠)|보시|공유
         """
 
     /// Longest first, so that "そうですね" is taken whole before "そう".

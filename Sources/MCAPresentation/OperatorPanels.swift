@@ -23,6 +23,9 @@ public final class OperatorPanels {
     private var screen: NSScreen?
     /// The pill stays out of the way until then, wherever the pointer is.
     private var givesWayUntil = Date.distantPast
+    /// The app's other windows that let clicks through for the moment.
+    private var aside: [NSWindow] = []
+    private var returning: Task<Void, Never>?
 
     public init(model: OperatorPillModel) { self.model = model }
 
@@ -63,14 +66,28 @@ public final class OperatorPanels {
     }
 
     /// Called before the operator clicks. Returns once a click there reaches what is underneath.
+    ///
+    /// None of the app's windows is in its pictures, so it cannot know to avoid them.
     public func makeWay(for quartz: CGPoint) async {
-        guard let pill, pill.isVisible, !pill.ignoresMouseEvents else { return }
         let point = AgentCursorGeometry.cocoaPoint(quartz, primaryHeight: Self.primaryHeight)
-        guard contentFrame(of: pill).contains(point) else { return }
-        givesWayUntil = Date().addingTimeInterval(0.6)
-        pill.ignoresMouseEvents = true
+        let covering = NSApp.windows.filter { window in
+            window.isVisible && !window.ignoresMouseEvents
+                && (window === pill ? contentFrame(of: window) : window.frame).contains(point)
+        }
+        covering.forEach { $0.ignoresMouseEvents = true }
+        // The pointer decides about the pill.
+        aside += covering.filter { $0 !== pill }
+        let time = 1.2
+        givesWayUntil = Date().addingTimeInterval(time)
+        returning?.cancel()
+        returning = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(time))
+            guard let self, !Task.isCancelled else { return }
+            aside.forEach { $0.ignoresMouseEvents = false }
+            aside = []
+        }
         // The window server learns of it with the next pass of the run loop.
-        try? await Task.sleep(for: .milliseconds(30))
+        if !covering.isEmpty { try? await Task.sleep(for: .milliseconds(30)) }
     }
 
     private func makePill() -> NSPanel {
@@ -92,7 +109,7 @@ public final class OperatorPanels {
             display: true)
     }
 
-    private func contentFrame(of panel: NSPanel) -> CGRect {
+    private func contentFrame(of panel: NSWindow) -> CGRect {
         let content = model.content
         return CGRect(
             x: panel.frame.minX + content.minX, y: panel.frame.maxY - content.maxY,
@@ -133,13 +150,17 @@ public final class OperatorPanels {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
         panel.onResign = { [weak self] in self?.closeInput() }
         let host = NSHostingView(rootView: OperatorInputView(
-            prompt: prompt,
+            model: model, prompt: prompt,
             submit: { [weak self] text in
+                self?.model.draft = ""
                 // The keyboard has to be back with the app in front before anything is typed there.
                 self?.closeInput()
                 self?.onSubmit(text)
             },
-            cancel: { [weak self] in self?.closeInput() }))
+            cancel: { [weak self] in
+                self?.model.draft = ""
+                self?.closeInput()
+            }))
         // Grows downwards with the text.
         host.sizingOptions = [.preferredContentSize]
         panel.contentView = host

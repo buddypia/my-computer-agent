@@ -29,11 +29,20 @@ struct MeetingQuestionTests {
         }
     }
 
-    @Test("Words that point at the screen")
-    func screen() {
-        for text in ["このグラフなんですけど", "次のスライドです", "Look at this slide", "画面見えてますか", "이 그래프를 보면"] {
-            #expect(MeetingQuestion.refersToScreen(text), "\(text)")
-        }
-        #expect(!MeetingQuestion.refersToScreen("来週の予定を決めましょう"))
+    @Test("Words that point at the screen", arguments: [
+        "このグラフなんですけど", "次のスライドです", "画面見えてますか", "これどう思いますか", "ここの数字って", "ここなんですが", "この部分が気になります",
+        "こちらの表をご覧ください", "見ていただけますか", "Look at this slide", "Can you see this?", "what about this one", "the number over here",
+        "I'm sharing my screen", "이 그래프를 보면", "이거 어떻게 생각하세요", "여기 보이시나요", "화면 공유할게요",
+    ])
+    func screen(_ text: String) {
+        #expect(MeetingQuestion.refersToScreen(text))
+    }
+
+    @Test("Words about time and people that only look like it", arguments: [
+        "来週の予定を決めましょう", "これまでの進捗です", "これからどうしますか", "ここ数日忙しくて", "ここ最近の傾向", "ここまでで質問は",
+        "What is your timeline", "Is this week okay", "여기까지 질문 있나요", "일정이 어떻게 되나요",
+    ])
+    func notScreen(_ text: String) {
+        #expect(!MeetingQuestion.refersToScreen(text))
     }
 }

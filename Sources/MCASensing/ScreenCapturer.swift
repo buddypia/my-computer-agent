@@ -294,7 +294,7 @@ public final class ScreenCapturer: Sendable {
         let excluded = Self.windowsToExclude(in: content, extra: isExcluded)
         try Task.checkCancellation()
         let image = try await capture(filter: SCContentFilter(display: display, excludingWindows: excluded),
-            width: Double(display.width), height: Double(display.height), scale: scale)
+            width: Double(display.width), height: Double(display.height), scale: scale, isDisplay: true)
         let checked = try await Self.revalidatedDisplayImage(image, excluded: Set(excluded.map(\.windowID)),
             freshExcluded: {
                 let fresh = try await self.shareableContent()
@@ -537,7 +537,7 @@ public final class ScreenCapturer: Sendable {
                 filter: SCContentFilter(display: display, excludingWindows: excluded),
                 width: Double(display.width),
                 height: Double(display.height),
-                scale: Self.thumbnailScale(for: Double(display.width), maxWidth: maxWidth)) {
+                scale: Self.thumbnailScale(for: Double(display.width), maxWidth: maxWidth), isDisplay: true) {
                 result[pinned.id] = image
             }
         }
@@ -735,21 +735,28 @@ public final class ScreenCapturer: Sendable {
         return min(1, maxWidth / width)
     }
 
-    private func capture(
-        filter: SCContentFilter, width: Double, height: Double, scale: Double? = nil
-    ) async throws -> CGImage {
-        try Task.checkCancellation()
-        let factor = scale ?? self.scale
+    /// - Parameter isDisplay: whether the size is a display's. The area has to be named then:
+    ///   otherwise the picture is of whatever the exclusions leave. Without the wallpaper that is
+    ///   the box around the remaining windows, blown up to the full size, and every point read
+    ///   off it is wrong — while `SCContentFilter.contentRect` still claims the whole display.
+    static func configuration(width: Double, height: Double, scale: Double, isDisplay: Bool) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        config.width = max(Int(width * factor), 1)
-        config.height = max(Int(height * factor), 1)
+        config.width = max(Int(width * scale), 1)
+        config.height = max(Int(height * scale), 1)
+        if isDisplay { config.sourceRect = CGRect(x: 0, y: 0, width: width, height: height) }
         config.captureResolution = .best
         config.showsCursor = false
         // Excluding our own HUD keeps the agent from reading its own output and
         // feeding it back into the next prompt.
         config.ignoreShadowsSingleWindow = true
+        return config
+    }
 
+    private func capture(
+        filter: SCContentFilter, width: Double, height: Double, scale: Double? = nil, isDisplay: Bool = false
+    ) async throws -> CGImage {
         try Task.checkCancellation()
+        let config = Self.configuration(width: width, height: height, scale: scale ?? self.scale, isDisplay: isDisplay)
         let image = try await SCScreenshotManager.captureImage(
             contentFilter: filter, configuration: config)
         try Task.checkCancellation()

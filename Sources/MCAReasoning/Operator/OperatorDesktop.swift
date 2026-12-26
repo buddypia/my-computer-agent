@@ -87,6 +87,8 @@ public struct MacDesktop: OperatorDesktop {
         case .type(_, _, let submitting, _): submitting ? .submit : .input
         case .press(let keys, _): KeyChords.parse(keys).contains { $0.hasSuffix("return") } ? .submit : .input
         case .scroll: .light
+        // What appears under a pointer that rests takes a moment to do so.
+        case .hover: .submit
         default: .input
         }
         // Another app may have come forward on another display.
@@ -121,19 +123,19 @@ public struct MacDesktop: OperatorDesktop {
         about action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace
     ) async -> OperatorActionFacts {
         switch action {
-        case .click(let target, let at, _, _, let effect):
+        case .click(let target, let at, _, _, let effect, _):
             let point = view.desktopPoint(x: at.x, y: at.y, in: space)
             let hit = point.flatMap(probe.element)
             let name = [hit?.label].compactMap { $0 }
-            return OperatorActionFacts(
-                declared: effect, labels: [target] + name, buttons: hit?.isButton == true ? name : [],
-                bundleID: point.flatMap(windows.window)?.bundleID)
+            return OperatorActionFacts(declared: effect, labels: [target] + name, buttons: hit?.isButton == true ? name : [])
+                .aimed(at: point.flatMap(windows.window))
         case .drag(let target, _, let to, let effect):
-            let onto = view.desktopPoint(x: to.x, y: to.y, in: space).flatMap(probe.element)?.label
-            return OperatorActionFacts(declared: effect, labels: [target, onto].compactMap { $0 })
+            let point = view.desktopPoint(x: to.x, y: to.y, in: space)
+            let onto = point.flatMap(probe.element)?.label
+            return OperatorActionFacts(declared: effect, labels: [target, onto].compactMap { $0 }).aimed(at: point.flatMap(windows.window))
         case .type(let text, _, let submitting, let effect):
             // A shell runs each line it is given, Return or not.
-            let runs = OperatorActionFacts.isTerminal(windows.frontmost()?.bundleID) && text.contains(where: \.isNewline)
+            let runs = OperatorActionFacts.isTerminal(keyboardOwner()?.bundleID) && text.contains(where: \.isNewline)
             return facts(effect, pressing: submitting || runs ? ["return"] : [])
         case .press(let keys, let effect):
             return facts(effect, pressing: KeyChords.parse(keys))
@@ -143,12 +145,26 @@ public struct MacDesktop: OperatorDesktop {
     }
 
     private func facts(_ effect: OperatorEffect, pressing chords: [String]) -> OperatorActionFacts {
-        let bundleID = windows.frontmost()?.bundleID
+        let owner = keyboardOwner()
         let presses = chords.contains("return") || chords.contains("space")
+        let submits = chords.contains { $0.hasSuffix("return") } && !OperatorActionFacts.isTerminal(owner?.bundleID)
+        let field = presses || submits ? probe.focusedElement() : nil
         return OperatorActionFacts(
-            declared: effect, buttons: presses ? probe.buttonsForReturn() : [], chords: chords, bundleID: bundleID,
-            isWebComposer: presses && bundleID.map(AXBrowserDriver.browserBundleIDs.contains) == true
-                && probe.focusedElement()?.role == "AXTextArea")
+            declared: effect, buttons: presses ? probe.buttonsForReturn() : [], chords: chords,
+            isWebComposer: presses && field?.role == "AXTextArea"
+                && owner?.bundleID.map(AXBrowserDriver.browserBundleIDs.contains) == true,
+            text: submits ? field?.value.map { String($0.suffix(2000)) } : nil)
+            .aimed(at: owner)
+    }
+
+    /// Usually the app in front. A floating panel, such as a terminal that drops down, takes the
+    /// keyboard without coming to the front.
+    private func keyboardOwner() -> DesktopWindows.Window? {
+        let front = windows.frontmost()
+        // A page in Safari belongs to a process of its own that is no app.
+        guard let pid = probe.focusedProcess(), pid != front?.processID,
+              NSRunningApplication(processIdentifier: pid).map({ $0.activationPolicy != .prohibited }) == true else { return front }
+        return windows.window(ofProcess: pid) ?? front
     }
 
     // MARK: - Acting
@@ -167,12 +183,24 @@ public struct MacDesktop: OperatorDesktop {
             return located
         }
         switch action {
-        case .click(let target, let at, let button, let count, _):
+        case .click(let target, let at, let button, let count, _, let holding):
+            let point = try locate(at)
+            let hit = probe.element(at: point).map { Self.oneLine($0.summary) }
+            let keys = try holding.isEmpty ? [] : EventSynthesizer.parseModifiers(holding)
+            await makeWay(point)
+            try EventSynthesizer.$modifierFlags.withValue(keys) {
+                try synthesizer.click(at: point, button: button, clickCount: count)
+            }
+            return "Clicked \(hit ?? target)\(holding.isEmpty ? "" : " with \(holding)")."
+        case .hover(let target, let at):
             let point = try locate(at)
             let hit = probe.element(at: point).map { Self.oneLine($0.summary) }
             await makeWay(point)
-            try synthesizer.click(at: point, button: button, clickCount: count)
-            return "Clicked \(hit ?? target)."
+            // Entering is what opens a menu, and a pointer that was there already does not enter.
+            try synthesizer.mouseMove(to: CGPoint(x: max(point.x - 2, view.region.minX), y: point.y))
+            try await Task.sleep(for: .milliseconds(30))
+            try synthesizer.mouseMove(to: point)
+            return "Pointing at \(hit ?? target)."
         case .drag(_, let from, let to, _):
             let (start, end) = (try locate(from), try locate(to))
             await makeWay(start)
@@ -247,6 +275,11 @@ public struct MacDesktop: OperatorDesktop {
             throw OperatorInputRefused("A password field has the keyboard. Ask the user to fill it in themselves.")
         }
         if replacing {
+            let owner = keyboardOwner()
+            if Self.isTable(role: probe.focusedElement()?.role, bundleID: owner?.bundleID, title: owner?.title ?? "") {
+                throw OperatorInputRefused(
+                    "This is a table, where replacing would overwrite every cell. To replace one cell, click it once and enter the text with replace: false.")
+            }
             try synthesizer.pressKey("cmd+a")
             try await Task.sleep(for: .milliseconds(60))
         }
@@ -322,12 +355,34 @@ public struct MacDesktop: OperatorDesktop {
         PrivacyFilter().redactSensitiveText(text.split(whereSeparator: \.isNewline).joined(separator: " "))
     }
 
+    /// Whether "select all" would select every cell or row instead of the text in one field.
+    static func isTable(role: String?, bundleID: String?, title: String) -> Bool {
+        if let role, ["AXTable", "AXOutline", "AXList", "AXGrid", "AXBrowser", "AXCell", "AXRow"].contains(role) { return true }
+        guard let bundleID else { return false }
+        if ["com.microsoft.Excel", "com.apple.Numbers", "com.apple.iWork.Numbers"].contains(bundleID) {
+            return !["AXTextField", "AXComboBox"].contains(role)
+        }
+        // Google Sheets keeps the keyboard in an invisible field, also when no cell is being edited.
+        return AXBrowserDriver.browserBundleIDs.contains(bundleID)
+            && ["Google スプレッドシート", "Google Sheets", "Google 스프레드시트", ".xlsx"].contains(where: title.contains)
+    }
+
     /// Whether a field shows the end of what was entered, however it wraps the lines.
     static func contains(_ value: String, _ text: String) -> Bool {
         value.filter { !$0.isWhitespace }.contains(String(text.filter { !$0.isWhitespace }.suffix(60)))
     }
 
     private static func distance(_ points: Double) -> Int32 { Int32(min(max(points, -4000), 4000).rounded()) }
+}
+
+private extension OperatorActionFacts {
+    func aimed(at window: DesktopWindows.Window?) -> OperatorActionFacts {
+        var facts = self
+        facts.bundleID = window?.bundleID
+        facts.app = window?.appName
+        facts.window = window.flatMap { $0.title.isEmpty ? nil : $0.title }
+        return facts
+    }
 }
 
 private extension PrivacyFilter {

@@ -116,6 +116,19 @@ import Testing
         #expect(effect(keys: keys, in: bundleID) == expected)
     }
 
+    // MARK: - Still the same
+
+    @Test func anUnreadCountDoesNotMakeItAnotherWindow() {
+        func facts(_ window: String?, text: String? = "hi") -> OperatorActionFacts {
+            OperatorActionFacts(declared: .send, chords: ["return"], bundleID: "com.tinyspeck.slackmacgap", window: window, text: text)
+        }
+        #expect(facts("sales (3) — Slack").isSame(as: facts("sales — Slack")))
+        #expect(!facts("sales — Slack").isSame(as: facts("everyone — Slack")))
+        #expect(!facts("sales — Slack").isSame(as: facts(nil)))
+        #expect(!facts("sales — Slack").isSame(as: facts("sales — Slack", text: "hi!")))
+        #expect(facts("sales — Slack").isInSameWindow(as: facts("sales — Slack", text: "hi!")))
+    }
+
     // MARK: - Addresses
 
     @Test(arguments: [

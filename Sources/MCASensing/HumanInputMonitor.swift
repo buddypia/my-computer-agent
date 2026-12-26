@@ -33,7 +33,10 @@ public final class HumanInputMonitor {
         }) { monitors.append(global) }
         // Escape also has to work while the operator's own text field has the keyboard.
         if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            MainActor.assumeIsolated { _ = self?.handleEscape(event) }
+            MainActor.assumeIsolated {
+                // While an input method is composing, Escape belongs to it.
+                if (event.window?.firstResponder as? any NSTextInputClient)?.hasMarkedText() != true { self?.handleEscape(event) }
+            }
             return event
         }) { monitors.append(local) }
     }

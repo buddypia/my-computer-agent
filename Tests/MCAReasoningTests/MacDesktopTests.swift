@@ -22,6 +22,7 @@ import Testing
     @Test(arguments: [
         OperatorAction.click(target: "x", at: CGPoint(x: 1e30, y: 1), button: .left, count: 1, effect: .none),
         .scroll(at: CGPoint(x: -5, y: 1e300), dx: 0, dy: 1),
+        .hover(target: "x", at: CGPoint(x: 101, y: 1)),
         .drag(target: "x", from: CGPoint(x: -1e30, y: 0), to: .zero, effect: .none),
     ])
     func aPointFarOutsideThePictureIsRefused(action: OperatorAction) async {
@@ -32,6 +33,17 @@ import Testing
     @Test(arguments: ["tab return", "cmd+a, tab, space", "cmd+a nosuchkey", " "])
     func aSequenceIsRefusedAsAWhole(keys: String) async {
         #expect(await isRefused(.press(keys: keys, effect: .none)))
+    }
+
+    /// Selecting everything there selects every cell.
+    @Test(arguments: [
+        ("AXTable", "com.example", "", true), ("AXTextField", "com.microsoft.Excel", "Book1", false),
+        ("AXLayoutArea", "com.apple.Numbers", "Budget", true), (nil, "com.microsoft.Excel", "Book1", true),
+        ("AXTextArea", "com.google.Chrome", "予算 - Google スプレッドシート", true), ("AXTextArea", "com.google.Chrome", "Mail", false),
+        ("AXTextArea", "com.apple.TextEdit", "Google Sheets.txt", false), (nil, nil, "", false),
+    ] as [(String?, String?, String, Bool)])
+    func whereReplacingWouldOverwriteATable(role: String?, bundleID: String?, title: String, expected: Bool) {
+        #expect(MacDesktop.isTable(role: role, bundleID: bundleID, title: title) == expected)
     }
 
     @Test func aFieldMayWrapWhatWasEntered() {

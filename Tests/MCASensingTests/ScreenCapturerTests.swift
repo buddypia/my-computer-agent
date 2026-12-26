@@ -8,6 +8,15 @@ import Testing
 struct ScreenCapturerTests {
     private let ownPID: pid_t = 1000
 
+    /// Without it, leaving out the window that fills the screen enlarges what is left to fill the picture.
+    @Test("the picture of a display is of all of it, whatever is left out")
+    func coversTheDisplay() {
+        let display = ScreenCapturer.configuration(width: 2560, height: 1440, scale: 0.5, isDisplay: true)
+        #expect(display.sourceRect == CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        #expect(display.width == 1280 && display.height == 720)
+        #expect(ScreenCapturer.configuration(width: 800, height: 600, scale: 2, isDisplay: false).sourceRect.isEmpty)
+    }
+
     @Test("accepts an ordinary application window")
     func acceptsNormalApp() {
         let ok = ScreenCapturer.isTargetable(

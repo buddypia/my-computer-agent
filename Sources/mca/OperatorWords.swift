@@ -23,12 +23,18 @@ enum OperatorWords {
 
     static func doing(_ action: OperatorAction) -> String {
         switch action {
-        case .click(let target, _, .right, _, _):
+        case .click(let target, _, .right, _, _, _):
             on(target, named: { localized("Right-clicking \($0)", "\($0)を右クリック", "\($0) 오른쪽 클릭") },
                otherwise: localized("Right-clicking", "右クリック", "오른쪽 클릭"))
-        case .click(let target, _, _, _, _):
+        case .click(let target, _, _, _, _, let holding) where !holding.isEmpty:
+            on(target, named: { localized("\(symbols(holding))-clicking \($0)", "\($0)を \(symbols(holding)) クリック", "\($0) \(symbols(holding)) 클릭") },
+               otherwise: localized("\(symbols(holding))-clicking", "\(symbols(holding)) クリック", "\(symbols(holding)) 클릭"))
+        case .click(let target, _, _, _, _, _):
             on(target, named: { localized("Clicking \($0)", "\($0)をクリック", "\($0) 클릭") },
                otherwise: localized("Clicking", "クリック", "클릭"))
+        case .hover(let target, _):
+            on(target, named: { localized("Pointing at \($0)", "\($0)にポインタを合わせています", "\($0)에 포인터를 올리는 중") },
+               otherwise: localized("Moving the pointer", "ポインタを動かしています", "포인터를 움직이는 중"))
         case .drag(let target, _, _, _):
             on(target, named: { localized("Dragging \($0)", "\($0)をドラッグ", "\($0) 드래그") },
                otherwise: localized("Dragging", "ドラッグ", "드래그"))
@@ -41,6 +47,7 @@ enum OperatorWords {
             localized("Opening \(host(address))", "\(host(address)) を開いています", "\(host(address)) 여는 중")
         case .search(let query):
             localized("Looking up \(quoted(query))", "\(quoted(query))を調べています", "\(quoted(query)) 찾아보는 중")
+        case .readMeeting: localized("Reading about the meeting", "会議の内容を読んでいます", "회의 내용을 읽는 중")
         case .zoom, .look, .wait, .pointOut: localized("Looking at the screen", "画面を見ています", "화면을 보는 중")
         }
     }
@@ -75,7 +82,7 @@ enum OperatorWords {
         let (asks, goes, yes) = decision(request)
         let isCountdown = if case .countdown = request.kind { true } else { false }
         return OperatorPillModel.Question(
-            title: isCountdown ? goes : asks, detail: detail(request.action),
+            title: isCountdown ? goes : asks, detail: detail(request),
             yes: isCountdown ? localized("Do it now", "今すぐ実行", "지금 하기") : yes,
             no: localized("Don’t", "やめる", "하지 않기"),
             canBeSpoken: request.kind != .ask(spoken: false))
@@ -109,15 +116,42 @@ enum OperatorWords {
         }
     }
 
-    /// Exactly what is about to happen, not the model's summary of it.
-    private static func detail(_ action: OperatorAction) -> String {
-        switch action {
-        case .openURL(let address): address
-        case .type(let text, _, true, _): localized("Types this and presses return:\n\(text)", "次を入力して return を押します：\n\(text)", "다음을 입력하고 return 을 누릅니다:\n\(text)")
-        case .type(let text, _, false, _): localized("Types this:\n\(text)", "次を入力します：\n\(text)", "다음을 입력합니다:\n\(text)")
-        default: doing(action)
+    /// Exactly what is about to happen and where, not the model's summary of it.
+    static func detail(_ request: OperatorConfirmationRequest) -> String {
+        let facts = request.facts
+        var lines: [String]
+        switch request.action {
+        case .openURL(let address): return address
+        case .type(let text, let replacing, let submitting, _):
+            lines = [submitting
+                ? localized("Types this and presses return:", "次を入力して return を押します：", "다음을 입력하고 return 을 누릅니다:")
+                : localized("Types this:", "次を入力します：", "다음을 입력합니다:"), text]
+            if !replacing, let there = facts.text {
+                lines.append(localized("After what is there already: \(start(of: there))", "すでにある内容に続けて：\(start(of: there))", "이미 있는 내용 뒤에: \(start(of: there))"))
+            }
+        case .press:
+            lines = [doing(request.action)]
+            if let text = facts.text { lines.append(localized("In the field: \(start(of: text))", "入力欄の内容：\(start(of: text))", "입력란 내용: \(start(of: text))")) }
+            if let button = facts.buttons.first { lines.append(localized("Presses \(quoted(button))", "押されるボタン：\(quoted(button))", "눌리는 버튼: \(quoted(button))")) }
+        case .drag:
+            lines = [doing(request.action)]
+            if let onto = facts.labels.dropFirst().first { lines.append(localized("Onto \(quoted(onto))", "ドロップ先：\(quoted(onto))", "놓는 곳: \(quoted(onto))")) }
+        case .click(let target, _, _, _, _, _):
+            lines = [doing(request.action)]
+            // The model names it, and a page can talk the model into a harmless name.
+            if let name = facts.labels.dropFirst().first, SpokenCommand.normalize(name) != SpokenCommand.normalize(target) {
+                lines.append(localized("On the screen: \(quoted(name))", "画面での名前：\(quoted(name))", "화면에 표시된 이름: \(quoted(name))"))
+            }
+        default: lines = [doing(request.action)]
         }
+        if let app = facts.app {
+            let place = [app, facts.window.map { $0.count > 60 ? "\($0.prefix(59))…" : $0 }].compactMap { $0 }.joined(separator: " — ")
+            lines.append(localized("In \(place)", "場所：\(place)", "위치: \(place)"))
+        }
+        return lines.joined(separator: "\n")
     }
+
+    private static func start(of text: String) -> String { text.count > 300 ? "\(text.prefix(299))…" : text }
 
     // MARK: - What went wrong
 

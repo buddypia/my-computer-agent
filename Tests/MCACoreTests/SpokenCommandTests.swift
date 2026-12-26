@@ -2,7 +2,10 @@ import Testing
 @testable import MCACore
 
 @Suite struct SpokenCommandTests {
-    @Test(arguments: ["ストップ！", "止めて。", " やめて ", "Stop.", "stop it", "Hold on", "멈춰!", "그만해"])
+    @Test(arguments: [
+        "ストップ！", "止めて。", " やめて ", "止めてください", "いや、止めて", "ちょっと待って", "もういいです", "Stop.", "stop it", "No, stop!",
+        "Please stop", "Hold on", "멈춰!", "그만해", "잠깐만요",
+    ])
     func aWholeStopWordStops(utterance: String) {
         #expect(SpokenCommand.parse(utterance) == .stop)
     }
@@ -17,29 +20,49 @@ import Testing
         #expect(SpokenCommand.parse(utterance) == .resume)
     }
 
-    @Test(arguments: ["はい", "お願いします。", "Yes!", "go ahead", "네", "진행해"])
+    @Test(arguments: [
+        "はい", "お願いします。", "はい、送って", "送ってください", "うん、いいよ", "はい、大丈夫です", "送信していいですよ", "送信をお願いします",
+        "それで送って", "Yes!", "yes, please", "Send it.", "go ahead", "네", "네, 보내주세요", "진행해",
+    ])
     func yesAnswersOnlyAQuestion(utterance: String) {
-        #expect(SpokenCommand.parse(utterance, awaitingApproval: true) == .approve)
+        #expect(SpokenCommand.parse(utterance, answering: .doing(.send)) == .approve)
         #expect(SpokenCommand.parse(utterance) != .approve)
     }
 
-    @Test(arguments: ["いいえ", "だめ", "No.", "Don't!", "Don’t", "아니요", "やめて", "stop"])
-    func noAndStopDeclineAQuestion(utterance: String) {
-        #expect(SpokenCommand.parse(utterance, awaitingApproval: true) == .decline)
+    @Test(arguments: ["いいえ", "だめ", "いや、送らないで", "まだです", "No.", "Don't!", "Don’t", "No, thanks", "아니요", "やめて"])
+    func noDeclinesAQuestion(utterance: String) {
+        #expect(SpokenCommand.parse(utterance, answering: .doing(.send)) == .decline)
+    }
+
+    @Test(arguments: ["ストップ", "いや、止めて", "stop", "wait"])
+    func stopIsMoreThanANo(utterance: String) {
+        #expect(SpokenCommand.parse(utterance, answering: .doing(.send)) == .stop)
     }
 
     /// "Fine" and "no, thanks" are the same words in Japanese.
     @Test(arguments: ["いいです", "結構です。"])
     func anAnswerThatMayBeEitherIsANo(utterance: String) {
-        #expect(SpokenCommand.parse(utterance, awaitingApproval: true) == .decline)
+        #expect(SpokenCommand.parse(utterance, answering: .doing(.send)) == .decline)
+    }
+
+    @Test(arguments: [
+        "はい、でも宛先が違う", "はい、でも宛先を変えて", "いいえ、続けて", "大丈夫です", "大丈夫ですか", "送信しますか", "送信はしないで", "削除して",
+        "開いて", "Yes, but not to her", "네, 그런데 주소가 틀려요",
+    ])
+    func anythingLessClearIsNoYes(utterance: String) {
+        #expect(SpokenCommand.parse(utterance, answering: .doing(.send)) == .request(utterance))
+    }
+
+    @Test func onlyTheVerbThatWasAskedAboutIsAYes() {
+        #expect(SpokenCommand.parse("開いて", answering: .opening) == .approve)
+        #expect(SpokenCommand.parse("送って", answering: .opening) == .request("送って"))
+        #expect(SpokenCommand.parse("削除して", answering: .doing(.delete)) == .approve)
+        // Not the marks on the screen.
+        #expect(SpokenCommand.parse("消して", answering: .doing(.delete), marksVisible: true) == .approve)
     }
 
     @Test func noIsAnOrdinaryWordWhenNothingWasAsked() {
         #expect(SpokenCommand.parse("いいえ") == .request("いいえ"))
-    }
-
-    @Test func aLongerAnswerIsNotAYes() {
-        #expect(SpokenCommand.parse("はい、でも宛先を変えて", awaitingApproval: true) == .request("はい、でも宛先を変えて"))
     }
 
     @Test(arguments: ["消して", "Clear it", "지워"])
