@@ -48,6 +48,8 @@ case "ask":
     runBlocking { await runAsk(question: rest.joined(separator: " ")) }
 case "act":
     runBlocking { await ActCommand.run(rest) }
+case "meeting":
+    runBlocking { await MeetingCommand.run(rest) }
 case "operate":
     MainActor.assumeIsolated { OperateCommand.run(rest) }
 case "browser":
