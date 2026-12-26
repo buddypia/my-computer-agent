@@ -4,7 +4,7 @@ import MCAPerception
 import MCAPresentation
 import MCAReasoning
 
-/// `mca meeting` — runs the meeting assistant on a written transcript, or on recordings.
+/// `mca meeting` — runs the meeting assistant on a written transcript, on recordings, or on what can be heard.
 @MainActor
 enum MeetingCommand {
     struct Options {
@@ -18,6 +18,8 @@ enum MeetingCommand {
         var theirs: String?
         /// Everybody through one microphone.
         var room: String?
+        /// For this many seconds, whatever there is no recording of is heard for real.
+        var live: Double?
         var keyFromStandardInput = false
 
         init?(_ arguments: [String]) {
@@ -36,11 +38,12 @@ enum MeetingCommand {
                 case "--me": mine = value
                 case "--them": theirs = value
                 case "--room": room = value
+                case "--live": live = Double(value)
                 default: return nil
                 }
             }
             let known = ["reply", "auto", "terms", "explain", "catchup", "questions", "notes", "minutes"]
-            guard !transcripts.isEmpty || theirs != nil || room != nil, known.contains(ask) || ask.hasPrefix("explain:") else { return nil }
+            guard !transcripts.isEmpty || theirs != nil || room != nil || live != nil, known.contains(ask) || ask.hasPrefix("explain:") else { return nil }
         }
     }
 
@@ -51,6 +54,7 @@ enum MeetingCommand {
                                    [--picture <jpg>] [--about <text>] [--key-from-stdin]
                        mca meeting --them <recording> [--me <recording>] [--about <text>] [--key-from-stdin]
                        mca meeting --room <recording> [--about <text>] [--key-from-stdin]
+                       mca meeting --live <seconds> [--me <recording>] [--about <text>] [--key-from-stdin]
                 """)
             exit(2)
         }
@@ -86,8 +90,18 @@ enum MeetingCommand {
             // Both begin when both can be heard, as they do in a meeting that is already going on.
             var ready = 0
             let meeting = Meeting(model: panel, engine: OperatorEngine(model: model, provider: "OpenAI"), environment: .init(
-                listen: { source, locale, _, onEvent in
-                    guard let recording = recordings[source] else { return }
+                listen: { source, locale, onPreparing, onEvent in
+                    guard let recording = recordings[source] else {
+                        guard options.live != nil else { return }
+                        var isHeard = false
+                        return try await SpeechInput.listen(
+                            to: source, locale: locale, silence: Meeting.silence, onPreparing: onPreparing,
+                            onEvent: { event in
+                                if !isHeard { log("hearing \(source) at \(Date().timeIntervalSince1970)") }
+                                isHeard = true
+                                onEvent(event)
+                            })
+                    }
                     let listener = SpeechListener(
                         ringBuffer: recording.sound, sampleRate: recording.sampleRate,
                         transcriber: SpeechAnalyzerTranscriber(locale: locale), silence: Meeting.silence)
@@ -119,7 +133,7 @@ enum MeetingCommand {
                 cards = panel.cards
             }
             while ready < recordings.count { try await Task.sleep(for: .milliseconds(20)) }
-            let over = ContinuousClock.now + .seconds((recordings.values.map(\.duration).max() ?? 0) + 6)
+            let over = ContinuousClock.now + .seconds(options.live ?? (recordings.values.map(\.duration).max() ?? 0) + 6)
             while ContinuousClock.now < over {
                 show()
                 try await Task.sleep(for: .milliseconds(20))
