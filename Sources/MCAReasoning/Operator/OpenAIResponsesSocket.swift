@@ -50,6 +50,9 @@ public actor OpenAIResponsesSocket: OperatorModel {
     private let maximumAge: Duration
     private var connection: Connection?
     private var warm: Warm?
+    /// Web search is only offered on a connection whose first response asked for it, so it
+    /// has one of its own.
+    private var searching: OpenAIResponsesSocket?
 
     public init(models: Models = Models(), key: @escaping @Sendable () -> String?) {
         self.init(models: models, key: key, patience: .seconds(20)) { WebSocketTransport(key: $0) }
@@ -110,16 +113,25 @@ public actor OpenAIResponsesSocket: OperatorModel {
                 Say what is established and what is not. Plain text, no Markdown.
                 """,
             tools: [], items: [.user(query, picture: nil)])
+        let socket = searching ?? OpenAIResponsesSocket(
+            models: models, key: key, patience: patience, maximumAge: maximumAge, connect: connect)
+        searching = socket
+        return try await socket.answer(request, extraTools: [["type": "web_search", "search_context_size": "low"]])
+    }
+
+    private func answer(_ request: OperatorRequest, extraTools: [[String: Any]]) async throws -> String {
         var text = ""
-        try await run(request, extraTools: [["type": "web_search", "search_context_size": "low"]]) { event in
+        try await run(request, extraTools: extraTools) { event in
             if case .text(let delta) = event { text += delta }
         }
         return text
     }
 
-    public func close() {
+    public func close() async {
         warm = nil
         drop(connection, because: nil)
+        await searching?.close()
+        searching = nil
     }
 
     // MARK: - One response

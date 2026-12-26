@@ -392,15 +392,20 @@ private func echo(_ transport: FakeTransport) {
         await socket.close()
     }
 
-    @Test func searchAddsTheWebToolAndLeavesTheHeadStartAlone() async throws {
+    /// OpenAI offers web search only on a connection whose first response asked for it.
+    @Test func searchHasAConnectionOfItsOwnAndLeavesTheHeadStartAlone() async throws {
         let server = Server { echo($1) }
         let socket = server.socket()
         await socket.prepare(request(["screen"]))
         #expect(try await socket.search("what") == "ok")
+        #expect(try await socket.search("who") == "ok")
         #expect(try await collect(socket, request(["screen", "words"])) == "ok")
-        let sent = server.connections[0].requests
-        #expect((sent[1]["tools"] as? [[String: Any]])?.first?["type"] as? String == "web_search")
-        #expect(sent[2]["previous_response_id"] as? String == "warm")
+        #expect(server.connections.count == 2)
+        let firstTools = server.connections[1].requests.map { ($0["tools"] as? [[String: Any]])?.first?["type"] as? String }
+        #expect(firstTools == ["web_search", "web_search"])
+        #expect(server.connections[0].requests.last?["previous_response_id"] as? String == "warm")
         await socket.close()
+        let closed = server.connections.map { $0.isClosed }
+        #expect(closed == [true, true])
     }
 }
