@@ -13,6 +13,9 @@
 | 실행 중 앱에 반영 | `README.md`의 “Getting a change into the running app”, `Scripts/run.sh` (번들·서명·재시작 포함) |
 | 모듈·의존 방향 | `Package.swift`: Core → Sensing → Perception → Memory → Reasoning → Realtime → Interop → Presentation |
 | 대화·도구 실행 | `Sources/MCAReasoning/Agent.swift`, `Tools.swift`, `docs/architecture/single-agent-loop.md` (실측한 단일 루프 결정) |
+| 말로 시키기(오퍼레이터) | `Sources/mca/OperatorController.swift`, `Sources/MCAReasoning/Operator/` (`OperatorSession.swift`가 한 단계씩 보는 루프), 확인 규칙은 `Sources/MCACore/Operator/`, 화면은 `Sources/MCAPresentation/OperatorPill.swift`·`OperatorPanels.swift`; CLI는 `mca operate` |
+| 회의 도우미 | `Sources/mca/MeetingController.swift`·`Meeting.swift`, `Sources/MCAReasoning/Meeting/` (프롬프트·조언), 언제 말할지는 `Sources/MCACore/Meeting/`, 화면은 `Sources/MCAPresentation/MeetingPanel.swift`; CLI는 `mca meeting` |
+| 음성 듣기(말로 시키기·회의 공용) | `Sources/MCAPerception/SpeechListener.swift`, 마이크와 시스템 오디오를 잇는 곳은 `Sources/mca/SpeechInput.swift`, 상대방 소리는 `Sources/MCASensing/SystemAudioTap.swift` |
 | 자율 GUI 루프 | `TwoTierAutonomousLoopCoordinator.swift`, `MCACore/SubgoalPlan.swift`; Tests/MCAReasoningTests의 TwoTier/AutonomousLoop 스위트 |
 | 모델·로컬 판단 | `ModelRouter.swift`, `TypeSafeDecisionEngine.swift`, `RequestRoute.swift`, `docs/evals/system-one.md`; heldout 파일은 읽지 않는다 |
 | 권한·위험 작업 | `ActionAuthorization.swift`, `SafetyGuardrails.swift`, `Sources/MCACore/ActionApproval.swift`, `SECURITY.md` |
