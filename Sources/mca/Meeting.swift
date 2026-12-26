@@ -184,7 +184,8 @@ final class Meeting {
                 withdraw(MeetingWords.nothingFromTheOthers)
             }
         case .hearing(let words):
-            transcript.hear(words, from: speaker, isFinal: false, at: begunAt[speaker] ?? Date())
+            let line = transcript.hear(words, from: speaker, isFinal: false, at: begunAt[speaker] ?? Date())
+            if speaker == .me, line != nil { trigger.userIsHeard() }
         case .said(let words):
             let line = transcript.hear(words, from: speaker, isFinal: true, at: begunAt[speaker] ?? Date())
             begunAt[speaker] = Date()

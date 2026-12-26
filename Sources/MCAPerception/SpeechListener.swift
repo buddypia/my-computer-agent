@@ -10,6 +10,9 @@ import MCASensing
 ///
 /// Pausing mid-sentence therefore yields two pieces. Whoever listens has to be able to go
 /// on where the first one left off.
+///
+/// Where it never becomes quiet, as with music in the background, a sentence is over when
+/// no more words come of the sound.
 public actor SpeechListener {
     public enum Event: Sendable, Equatable {
         /// Someone began to speak.
@@ -32,6 +35,8 @@ public actor SpeechListener {
     private static let margin = 0.35
     private static let interval: Duration = .milliseconds(40)
     private static let patience: Duration = .seconds(2)
+    /// The recogniser reports about once a second while somebody is talking.
+    private static let wordless: Duration = .milliseconds(1800)
     /// Between the recogniser being done and its last words reaching us.
     private static let delivery: Duration = .milliseconds(150)
 
@@ -49,10 +54,15 @@ public actor SpeechListener {
     /// Seconds of sound handled so far: the clock the recogniser's time ranges use.
     private var clock = 0.0
     private var voices: [(start: Double, end: Double)] = []
+    /// From the first sound, or the first word, until it is taken to be over.
+    private var isTalking = false
+    /// Counts these, so that a slow end of one is not taken for the end of the next.
+    private var turns = 0
     /// Settled while the speaker had not finished yet.
     private var settled = ""
-    /// Counts silences, so that a slow end of one is not taken for the end of the next.
-    private var silences = 0
+    /// What was understood last, and when: the beginning counts as well.
+    private var words = ""
+    private var lastWords = ContinuousClock.now
 
     /// - Parameter silence: how long a pause ends a piece of speech.
     public init(
@@ -115,8 +125,7 @@ public actor SpeechListener {
                 voices.append((clock, .infinity))
                 if voices.count > 20 { voices.removeFirst() }
                 fellSilent = false
-                silences += 1
-                continuation.yield(.began)
+                begin()
             case (true, false):
                 voices[voices.count - 1].end = clock - silence
                 fellSilent = true
@@ -126,7 +135,14 @@ public actor SpeechListener {
         residue.removeFirst(offset)
         continuation.yield(.level(level))
         await transcriber.append(samples: samples, sampleRate: sampleRate)
-        if fellSilent { settle(silences) }
+        if isTalking, fellSilent || ContinuousClock.now - lastWords > Self.wordless { settle() }
+    }
+
+    private func begin() {
+        isTalking = true
+        turns += 1
+        lastWords = .now
+        continuation.yield(.began)
     }
 
     private func lose() {
@@ -137,18 +153,19 @@ public actor SpeechListener {
     }
 
     /// Off the pump: settling takes a moment, and the sound must keep flowing meanwhile.
-    private func settle(_ silence: Int) {
-        Task { [weak self, transcriber] in
+    private func settle() {
+        isTalking = false
+        Task { [weak self, transcriber, turns] in
             await transcriber.flush()
-            await self?.finishSilence(silence, after: Self.delivery)
+            await self?.finish(turns, after: Self.delivery)
         }
     }
 
-    private func finishSilence(_ silence: Int, after delay: Duration) async {
-        guard silence == silences else { return }
+    private func finish(_ turn: Int, after delay: Duration) async {
+        guard turn == turns else { return }
         say()
         try? await Task.sleep(for: delay)
-        guard silence == silences else { return }
+        guard turn == turns else { return }
         say()
         continuation.yield(.ended)
     }
@@ -161,12 +178,19 @@ public actor SpeechListener {
 
     private func received(_ chunk: TranscriptChunk) {
         guard wasSpoken(chunk) else { return }
-        guard chunk.isFinal else {
-            continuation.yield(.hearing((settled + chunk.text).trimmingCharacters(in: .whitespacesAndNewlines)))
-            return
+        let understood = (settled + chunk.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if understood != words {
+            words = understood
+            lastWords = .now
         }
-        settled += chunk.text
-        if !detector.isSpeaking { say() }
+        if chunk.isFinal {
+            settled += chunk.text
+            if !isTalking { say() }
+        } else {
+            // Over a sound that had been given up on.
+            if !isTalking, detector.isSpeaking { begin() }
+            continuation.yield(.hearing(understood))
+        }
     }
 
     private func say() {

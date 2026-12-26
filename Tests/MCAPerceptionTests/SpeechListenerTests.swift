@@ -16,6 +16,7 @@ private actor FakeTranscriber: Transcribing {
 
     func start() async throws {}
     func append(samples: [Float], sampleRate: Double) async {}
+    func understand(_ chunk: TranscriptChunk) { continuation.yield(chunk) }
     func flush() async {
         chunks.forEach { continuation.yield($0) }
         chunks = []
@@ -27,18 +28,19 @@ private actor FakeTranscriber: Transcribing {
 struct SpeechListenerTests {
     private static let rate = 16_000.0
 
+    private static func add(_ seconds: Double, loudness: Float, to ring: AudioRingBuffer) {
+        let samples = (0..<Int(seconds * rate)).map { index in
+            loudness * sin(Float(index) * 2 * .pi * 220 / Float(rate))
+        }
+        _ = samples.withUnsafeBufferPointer { ring.write($0) }
+    }
+
     /// Half a second of a quiet room, a second of voice, and a second of quiet.
     private func room() -> AudioRingBuffer {
         let ring = AudioRingBuffer(capacity: Int(Self.rate) * 4)
-        func add(_ seconds: Double, loudness: Float) {
-            let samples = (0..<Int(seconds * Self.rate)).map { index in
-                loudness * sin(Float(index) * 2 * .pi * 220 / Float(Self.rate))
-            }
-            _ = samples.withUnsafeBufferPointer { ring.write($0) }
-        }
-        add(0.5, loudness: 0.0005)
-        add(1, loudness: 0.3)
-        add(1, loudness: 0.0005)
+        Self.add(0.5, loudness: 0.0005, to: ring)
+        Self.add(1, loudness: 0.3, to: ring)
+        Self.add(1, loudness: 0.0005, to: ring)
         return ring
     }
 
@@ -75,5 +77,33 @@ struct SpeechListenerTests {
         ])
         let said = events.compactMap { event -> String? in if case .said(let text) = event { text } else { nil } }
         #expect(said.joined() == "明日の予定は")
+    }
+
+    @Test("Where it never gets quiet, speech is over when no more words come, and begins again with the next ones")
+    func music() async throws {
+        let ring = AudioRingBuffer(capacity: Int(Self.rate) * 4)
+        let transcriber = FakeTranscriber([TranscriptChunk(text: "こんにちは", isFinal: true, start: 0, duration: 0.8)])
+        let listener = SpeechListener(ringBuffer: ring, sampleRate: Self.rate, transcriber: transcriber)
+        // Loud and soft by turns, so that it is not taken for the noise of the room.
+        let music = Task {
+            for beat in 0..<200 where !Task.isCancelled {
+                Self.add(0.1, loudness: beat.isMultiple(of: 2) ? 0.3 : 0.03, to: ring)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        try await listener.start()
+        var events: [SpeechListener.Event] = []
+        for await event in listener.events {
+            if case .level = event { continue }
+            events.append(event)
+            guard event == .ended else { continue }
+            if events.count(where: { $0 == .ended }) == 1 {
+                await transcriber.understand(TranscriptChunk(text: "次の", isFinal: false, start: 3, duration: 0.5))
+            } else {
+                music.cancel()
+            }
+        }
+        await listener.stop()
+        #expect(events == [.began, .said("こんにちは"), .ended, .began, .hearing("次の"), .ended, .lost])
     }
 }

@@ -56,6 +56,7 @@ struct MeetingTriggerTests {
         var speaking = MeetingTrigger()
         say(&speaking, line(1, "いつ出せますか"), from: 0)
         speaking.speech(by: .me, isActive: true, at: 2.4)
+        speaking.userIsHeard()
         let during = speaking.next(at: 3.6)
         speaking.speech(by: .me, isActive: false, at: 4.4)
         let after = speaking.next(at: 5.4)
@@ -66,6 +67,17 @@ struct MeetingTriggerTests {
         transcribed.heard(line(2, "金曜に出します", .me, began: 3), at: 2.4)
         let cue = transcribed.next(at: 5)
         #expect(cue == nil)
+    }
+
+    @Test("A noise on the user's side holds the card back, and does not take the question away")
+    func noiseIsNoAnswer() {
+        var trigger = MeetingTrigger()
+        say(&trigger, line(1, "いつ出せますか"), from: 0)
+        trigger.speech(by: .me, isActive: true, at: 2.4)
+        let during = trigger.next(at: 4.2)
+        trigger.speech(by: .me, isActive: false, at: 4.4)
+        let after = trigger.next(at: 4.5)
+        #expect(during == nil && after != nil)
     }
 
     @Test("Replies are three seconds apart and never twice for the same words")

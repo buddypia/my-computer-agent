@@ -31,6 +31,8 @@ public struct MeetingTrigger: Sendable {
     private var meSince: TimeInterval?
     /// The user began talking while the others were quiet: an answer rather than an echo or an overlap.
     private var meTookTurn = false
+    /// And it is talk, not a chair or a keyboard.
+    private var meHasWords = false
     private var cued: [(id: Int, text: String, at: TimeInterval)] = []
     private var lastReply: TimeInterval?
     private var answeredByHandAt: TimeInterval?
@@ -54,13 +56,16 @@ public struct MeetingTrigger: Sendable {
             }
         case .me:
             if isActive {
-                if meSince == nil { meSince = now; meTookTurn = themSince == nil }
+                if meSince == nil { meSince = now; meTookTurn = themSince == nil; meHasWords = false }
             } else {
                 dropIfUserAnswers(at: now)
                 meSince = nil
             }
         }
     }
+
+    /// Words are being recognised in what the user is saying.
+    public mutating func userIsHeard() { meHasWords = true }
 
     public mutating func heard(_ line: MeetingLine, at now: TimeInterval) {
         newForNotes += line.text.count
@@ -130,6 +135,6 @@ public struct MeetingTrigger: Sendable {
     }
 
     private mutating func dropIfUserAnswers(at now: TimeInterval) {
-        if meTookTurn, let since = meSince, now - since > Self.backchannel { pending = nil }
+        if meTookTurn, meHasWords, let since = meSince, now - since > Self.backchannel { pending = nil }
     }
 }
