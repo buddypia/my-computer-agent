@@ -30,6 +30,9 @@ public struct AccessibilityProbe: Sendable {
             guard let label, !label.isEmpty else { return kind }
             return "\(kind) “\(label.prefix(80))”"
         }
+
+        /// Whether pressing it does something, so that its name says what.
+        public var isButton: Bool { ["AXButton", "AXMenuItem"].contains(role) }
     }
 
     private static let timeout: Float = 0.25
@@ -43,8 +46,16 @@ public struct AccessibilityProbe: Sendable {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, Self.timeout)
         var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
-              var current = hit else { return nil }
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        // This app's own panels float above the thing the question is about.
+        if hit.flatMap(processID) == ProcessInfo.processInfo.processIdentifier {
+            guard let below = DesktopWindows().window(at: point)?.processID else { return nil }
+            let app = AXUIElementCreateApplication(below)
+            AXUIElementSetMessagingTimeout(app, Self.timeout)
+            hit = nil
+            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        }
+        guard var current = hit else { return nil }
         var first: Element?
         for _ in 0..<4 {
             guard let element = describe(current) else { break }
@@ -59,6 +70,22 @@ public struct AccessibilityProbe: Sendable {
     /// Whatever would receive typed text now.
     public func focusedElement() -> Element? {
         focused().flatMap { describe($0, readingValue: true) }
+    }
+
+    /// The process that has the keyboard. Usually the app in front, but a floating panel can
+    /// take the keyboard without coming to the front.
+    public func focusedProcess() -> pid_t? { focused().flatMap(processID) }
+
+    /// The names of the buttons Return would press: the one that has the keyboard, and the
+    /// default button of its dialog.
+    public func buttonsForReturn() -> [String] {
+        guard let element = focused() else { return [] }
+        var found = describe(element).flatMap { $0.isButton || $0.role == "AXLink" ? $0.label : nil }.map { [$0] } ?? []
+        for container in [kAXTopLevelUIElementAttribute, kAXWindowAttribute] {
+            if let window = copyElement(element, container), let button = copyElement(window, kAXDefaultButtonAttribute),
+               let label = describe(button)?.label, !found.contains(label) { found.append(label) }
+        }
+        return found
     }
 
     /// The text selected in the focused element, if the app exposes it.
@@ -94,6 +121,11 @@ public struct AccessibilityProbe: Sendable {
         if label == nil { label = copyString(element, kAXPlaceholderValueAttribute) }
         let value = readingValue && !isSecure ? copyString(element, kAXValueAttribute) : nil
         return Element(role: role, label: label, value: value, isSecure: isSecure)
+    }
+
+    private func processID(of element: AXUIElement) -> pid_t? {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success ? pid : nil
     }
 
     private func copyElement(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {

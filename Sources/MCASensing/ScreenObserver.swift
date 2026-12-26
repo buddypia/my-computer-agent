@@ -83,10 +83,13 @@ public struct ScreenObserver: Sendable {
 
     /// Looks repeatedly until the display has stopped changing.
     ///
-    /// - Returns: the last look, and whether it differs from `before`.
+    /// Still is not settled when nothing has happened yet: a busy app may take half a second
+    /// to react at all. It gets half the time there is to begin.
+    ///
+    /// - Returns: the last look, and how it differs from `before`.
     public func settledLook(
         at displayID: CGDirectDisplayID, after time: SettleTime, comparedTo before: LuminanceGrid?
-    ) async throws -> (shot: ScreenShot, changed: Bool) {
+    ) async throws -> (shot: ScreenShot, change: ScreenChange) {
         let clock = ContinuousClock()
         let start = clock.now
         try await Task.sleep(for: time.least)
@@ -98,10 +101,11 @@ public struct ScreenObserver: Sendable {
             let nextGrid = LuminanceGrid(next)
             let calm = if let grid, let nextGrid { !nextGrid.isVisiblyDifferent(from: grid) } else { true }
             (image, grid) = (next, nextGrid)
-            if calm { break }
+            let hasReacted = if let before, let nextGrid { nextGrid.change(from: before) != .none } else { true }
+            if calm, hasReacted || clock.now - start >= (time.least + time.most) / 2 { break }
         }
         let shot = try encode(image, of: displayID)
-        return (shot, before.map(shot.grid.isVisiblyDifferent) ?? true)
+        return (shot, before.map(shot.grid.change) ?? .clear)
     }
 
     /// A closer look at part of the display, at the panel's own resolution.

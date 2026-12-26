@@ -36,7 +36,7 @@ public enum SpokenCommand: Sendable, Equatable {
 
     /// Lowercased, without punctuation or spaces: "ストップ！" and "ストップ" are one
     /// command, and speech recognition adds full stops of its own.
-    static func normalize(_ text: String) -> String {
+    public static func normalize(_ text: String) -> String {
         String(text.lowercased().unicodeScalars.filter {
             CharacterSet.alphanumerics.contains($0) || $0 == "ー"
         })
@@ -54,12 +54,14 @@ public enum SpokenCommand: Sendable, Equatable {
         "계속", "계속해", "계속해줘", "이어서", "이어서해줘", "재개",
     ]
     private static let approvals: Set<String> = [
-        "はい", "はいお願いします", "うん", "ええ", "いいよ", "いいです", "いいですよ", "オーケー", "おけ", "ok", "okay",
+        "はい", "はいお願いします", "うん", "ええ", "いいよ", "いいですよ", "オーケー", "おけ", "ok", "okay",
         "お願い", "お願いします", "進めて", "続けて", "実行して", "やって", "送って", "送信して", "削除して", "それで",
         "yes", "yeah", "yep", "sure", "goahead", "doit", "sendit", "confirm", "approve",
         "네", "예", "응", "그래", "좋아", "좋아요", "해줘", "진행해", "진행해줘", "보내", "보내줘", "승인",
     ]
     private static let declines: Set<String> = [
+        // In answer to an offer it means "no thanks" as often as "fine".
+        "いいです", "結構です", "けっこうです",
         "いいえ", "いや", "だめ", "ダメ", "だめです", "違う", "ちがう", "違います", "いらない", "しないで", "送らないで", "消さないで",
         "no", "nope", "dont", "donot", "never", "notnow",
         "아니", "아니요", "아니오", "안돼", "안돼요", "하지마", "보내지마",

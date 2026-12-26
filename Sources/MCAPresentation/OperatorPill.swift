@@ -111,7 +111,7 @@ struct OperatorPillView: View {
         .animation(.snappy(duration: 0.22), value: model.answer == nil)
     }
 
-    private static let space = "operator pill"
+    private nonisolated static let space = "operator pill"
 }
 
 private struct OperatorBar: View {
@@ -147,7 +147,7 @@ private struct OperatorBar: View {
         .padding(.leading, 8)
         .padding(.trailing, 7)
         .frame(height: 44)
-        .background { PanelBackground(shape: Capsule(), isActive: model.isWorking) }
+        .background { PanelBackground(shape: Capsule(style: .circular), isActive: model.isWorking) }
         .animation(.snappy(duration: 0.2), value: model.isWorking)
     }
 
@@ -245,6 +245,22 @@ private struct RoundButton: View {
     }
 }
 
+/// The system's prominent style turns grey in a window that is not key, and the pill never is.
+struct CardButtonStyle: ButtonStyle {
+    var isProminent = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(isProminent ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .padding(.horizontal, 16)
+            .frame(minHeight: 30)
+            .background(Capsule().fill(isProminent ? Color.accentColor : .primary.opacity(0.09)))
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
 /// Opaque enough to be read over anything that may be behind it.
 struct PanelBackground<S: InsettableShape>: View {
     let shape: S
@@ -280,7 +296,7 @@ private struct AnswerCard: View {
                 .frame(maxHeight: 300)
                 .fixedSize(horizontal: false, vertical: true)
                 if let remedy = answer.remedy {
-                    Button(remedy, action: onRemedy).buttonStyle(.borderedProminent).controlSize(.regular)
+                    Button(remedy, action: onRemedy).buttonStyle(CardButtonStyle(isProminent: true))
                 }
             }
             VStack(spacing: 2) {
@@ -330,10 +346,9 @@ private struct QuestionCard: View {
                         .font(.system(size: 12)).foregroundStyle(.tertiary)
                 }
                 Spacer(minLength: 0)
-                Button(question.no) { answer(false) }.buttonStyle(.bordered)
-                Button(question.yes) { answer(true) }.buttonStyle(.borderedProminent)
+                Button(question.no) { answer(false) }.buttonStyle(CardButtonStyle())
+                Button(question.yes) { answer(true) }.buttonStyle(CardButtonStyle(isProminent: true))
             }
-            .controlSize(.large)
             if let countdown = question.countdown {
                 TimelineView(.animation) { context in
                     let total = countdown.upperBound.timeIntervalSince(countdown.lowerBound)
@@ -424,8 +439,9 @@ struct OperatorMarksView: View {
                 let rect = local(mark.rect).insetBy(dx: -6, dy: -6)
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(AgentCursorStyle.gradient, lineWidth: 3.5)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white.opacity(0.85), lineWidth: 6.5))
-                    .shadow(color: .black.opacity(0.3), radius: 5)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white, lineWidth: 6.5))
+                    .compositingGroup()
+                    .shadow(color: .black.opacity(0.25), radius: 2.5)
                     .frame(width: rect.width, height: rect.height)
                     .offset(x: rect.minX, y: rect.minY)
                 if !mark.label.isEmpty {
@@ -435,6 +451,7 @@ struct OperatorMarksView: View {
                         .lineLimit(2)
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(Capsule().fill(AgentCursorStyle.gradient))
+                        .compositingGroup()
                         .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
                         .frame(maxWidth: 320, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)

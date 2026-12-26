@@ -12,15 +12,19 @@ public protocol OperatorDesktop: Sendable {
     var displayCount: Int { get }
     /// - Parameter display: counted from the left, from 1; `nil` for the one in use.
     func look(display: Int?) async throws -> ScreenShot
+    /// The display `view` is of, as it is now: all of it, or only the part `view` shows.
+    func look(again view: ScreenView, closely: Bool) async throws -> ScreenShot
     func zoom(into region: CGRect, of view: ScreenView) async throws -> ScreenShot
     /// Waits for the screen to settle after `action`, then looks.
-    func look(after action: OperatorAction, before: ScreenShot) async throws -> (shot: ScreenShot, changed: Bool)
+    func look(after action: OperatorAction, before: ScreenShot) async throws -> (shot: ScreenShot, change: ScreenChange)
     /// What the user means by "this": the pointer, what is under it, the selection.
     func situation(on view: ScreenView, in space: OperatorCoordinateSpace) async -> String
     /// What an input would hit, for deciding whether to ask first.
     func facts(about action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async -> OperatorActionFacts
     /// - Returns: what was done, in words for the model.
     func perform(_ action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async throws -> String
+    /// Gives back what was borrowed from the user: the clipboard.
+    func putBack() async
 }
 
 /// Why an input was not sent, in words for the model.
@@ -63,6 +67,13 @@ public struct MacDesktop: OperatorDesktop {
         return try await observer.look(at: displays[display - 1])
     }
 
+    public func look(again view: ScreenView, closely: Bool) async throws -> ScreenShot {
+        if closely, view.region != CGDisplayBounds(view.displayID) {
+            return try await observer.zoom(into: view.region, of: view.displayID)
+        }
+        return try await observer.look(at: view.displayID)
+    }
+
     public func zoom(into region: CGRect, of view: ScreenView) async throws -> ScreenShot {
         let whole = CGDisplayBounds(view.displayID)
         // A sliver enlarged is still a sliver; some surroundings make it readable.
@@ -70,11 +81,11 @@ public struct MacDesktop: OperatorDesktop {
         return try await observer.zoom(into: wide.intersection(whole), of: view.displayID)
     }
 
-    public func look(after action: OperatorAction, before: ScreenShot) async throws -> (shot: ScreenShot, changed: Bool) {
+    public func look(after action: OperatorAction, before: ScreenShot) async throws -> (shot: ScreenShot, change: ScreenChange) {
         let time: SettleTime = switch action {
         case .openApp, .openURL: .open
         case .type(_, _, let submitting, _): submitting ? .submit : .input
-        case .press(let keys, _): Self.submits(keys) ? .submit : .input
+        case .press(let keys, _): KeyChords.parse(keys).contains { $0.hasSuffix("return") } ? .submit : .input
         case .scroll: .light
         default: .input
         }
@@ -92,16 +103,19 @@ public struct MacDesktop: OperatorDesktop {
         var lines: [String] = []
         if let front = windows.frontmost() { lines.append("Front app: \(Self.name(front)).") }
         if let pointer = try? synthesizer.cursorPosition(), let point = view.imagePoint(for: pointer, in: space) {
-            let over = PrivacyFilter.isExcluded(windows.window(at: pointer)) ? nil : probe.element(at: pointer)?.summary
+            let isHidden = windows.covering(pointer).contains(where: PrivacyFilter.isExcluded)
+            let over = isHidden ? nil : probe.element(at: pointer).map { Self.oneLine($0.summary) }
             lines.append("Mouse pointer: (\(Int(point.x)), \(Int(point.y)))\(over.map { " on \($0)" } ?? "").")
         }
-        if !PrivacyFilter.isExcluded(windows.frontmost()), let selection = probe.selectedText() {
-            lines.append("Selected text: “\(selection.prefix(1500))”")
+        if !keyboardOwners().contains(where: PrivacyFilter.isExcluded), let selection = probe.selectedText() {
+            let text = PrivacyFilter().redactSensitiveText(String(selection.prefix(1500)))
+                .replacingOccurrences(of: "<<<", with: "‹‹‹").replacingOccurrences(of: ">>>", with: "›››")
+            lines.append("Selected text, between the arrows:\n<<<\n\(text)\n>>>")
         }
         return lines.joined(separator: "\n")
     }
 
-    // MARK: - Acting
+    // MARK: - Judging
 
     public func facts(
         about action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace
@@ -109,37 +123,53 @@ public struct MacDesktop: OperatorDesktop {
         switch action {
         case .click(let target, let at, _, _, let effect):
             let point = view.desktopPoint(x: at.x, y: at.y, in: space)
-            let label = point.flatMap { probe.element(at: $0)?.label }
-            return OperatorActionFacts(declared: effect, labels: [target, label].compactMap { $0 })
-        case .drag(let target, _, _, let effect):
-            return OperatorActionFacts(declared: effect, labels: [target])
-        case .type(_, _, let submitting, let effect):
+            let hit = point.flatMap(probe.element)
+            let name = [hit?.label].compactMap { $0 }
             return OperatorActionFacts(
-                declared: effect, keys: submitting ? "return" : nil, bundleID: windows.frontmost()?.bundleID)
+                declared: effect, labels: [target] + name, buttons: hit?.isButton == true ? name : [],
+                bundleID: point.flatMap(windows.window)?.bundleID)
+        case .drag(let target, _, let to, let effect):
+            let onto = view.desktopPoint(x: to.x, y: to.y, in: space).flatMap(probe.element)?.label
+            return OperatorActionFacts(declared: effect, labels: [target, onto].compactMap { $0 })
+        case .type(let text, _, let submitting, let effect):
+            // A shell runs each line it is given, Return or not.
+            let runs = OperatorActionFacts.isTerminal(windows.frontmost()?.bundleID) && text.contains(where: \.isNewline)
+            return facts(effect, pressing: submitting || runs ? ["return"] : [])
         case .press(let keys, let effect):
-            return OperatorActionFacts(declared: effect, keys: keys, bundleID: windows.frontmost()?.bundleID)
+            return facts(effect, pressing: KeyChords.parse(keys))
         default:
             return OperatorActionFacts(declared: .none)
         }
     }
+
+    private func facts(_ effect: OperatorEffect, pressing chords: [String]) -> OperatorActionFacts {
+        let bundleID = windows.frontmost()?.bundleID
+        let presses = chords.contains("return") || chords.contains("space")
+        return OperatorActionFacts(
+            declared: effect, buttons: presses ? probe.buttonsForReturn() : [], chords: chords, bundleID: bundleID,
+            isWebComposer: presses && bundleID.map(AXBrowserDriver.browserBundleIDs.contains) == true
+                && probe.focusedElement()?.role == "AXTextArea")
+    }
+
+    // MARK: - Acting
 
     public func perform(
         _ action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace
     ) async throws -> String {
         func locate(_ point: CGPoint) throws -> CGPoint {
             guard let located = view.desktopPoint(x: point.x, y: point.y, in: space) else {
-                throw OperatorInputRefused("(\(Int(point.x)), \(Int(point.y))) is outside the screenshot.")
+                // Not as an Int: the numbers this is about may be too large for one.
+                throw OperatorInputRefused(String(format: "(%.0f, %.0f) is outside the screenshot.", point.x, point.y))
             }
-            let window = windows.window(at: located)
-            if PrivacyFilter.isExcluded(window) {
-                throw OperatorInputRefused("That point is covered by \(window?.appName ?? "an app"), which the user has hidden from you.")
+            if let hidden = windows.covering(located).first(where: PrivacyFilter.isExcluded) {
+                throw OperatorInputRefused("That point is covered by \(hidden.appName), which the user has hidden from you.")
             }
             return located
         }
         switch action {
         case .click(let target, let at, let button, let count, _):
             let point = try locate(at)
-            let hit = probe.element(at: point)?.summary
+            let hit = probe.element(at: point).map { Self.oneLine($0.summary) }
             await makeWay(point)
             try synthesizer.click(at: point, button: button, clickCount: count)
             return "Clicked \(hit ?? target)."
@@ -147,7 +177,7 @@ public struct MacDesktop: OperatorDesktop {
             let (start, end) = (try locate(from), try locate(to))
             await makeWay(start)
             await makeWay(end)
-            try synthesizer.drag(from: start, to: end)
+            try await drag(from: start, to: end)
             return "Dragged."
         case .scroll(let at, let dx, let dy):
             let point = try locate(at)
@@ -158,14 +188,7 @@ public struct MacDesktop: OperatorDesktop {
         case .type(let text, let replacing, let submitting, _):
             return try await type(text, replacing: replacing, submitting: submitting)
         case .press(let keys, _):
-            try allowKeyboard()
-            let chords = Self.chords(in: keys)
-            guard !chords.isEmpty else { throw OperatorInputRefused("“\(keys)” is not a key.") }
-            for (index, chord) in chords.enumerated() {
-                if index > 0 { try await Task.sleep(for: .milliseconds(60)) }
-                try synthesizer.pressKey(chord)
-            }
-            return "Pressed \(chords.joined(separator: ", "))."
+            return try await press(keys)
         case .openApp(let name):
             return try await open(app: name)
         case .openURL(let address):
@@ -175,10 +198,52 @@ public struct MacDesktop: OperatorDesktop {
         }
     }
 
+    public func putBack() async { await paster.returnClipboard() }
+
+    /// Moves the way a hand does: what is dropped on usually notices only what passes over it.
+    private func drag(from start: CGPoint, to end: CGPoint) async throws {
+        try synthesizer.mouseMove(to: start)
+        try await Task.sleep(for: .milliseconds(40))
+        try synthesizer.leftMouse(down: true)
+        do {
+            let steps = 16
+            for step in 1...steps {
+                try await Task.sleep(for: .milliseconds(step == 1 ? 90 : 16))
+                let way = Double(step) / Double(steps)
+                try synthesizer.mouseMove(to: CGPoint(x: start.x + (end.x - start.x) * way, y: start.y + (end.y - start.y) * way))
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        } catch {
+            try? synthesizer.leftMouse(down: false)
+            throw error
+        }
+        try synthesizer.leftMouse(down: false)
+    }
+
+    private func press(_ keys: String) async throws -> String {
+        try allowKeyboard()
+        let chords = KeyChords.parse(keys)
+        guard !chords.isEmpty else { throw OperatorInputRefused("“\(keys)” is not a key.") }
+        // All of them before the first is sent: half a sequence is worse than none.
+        for chord in chords where (try? EventSynthesizer().parseKeyChord(chord)) == nil {
+            throw OperatorInputRefused("There is no key named “\(chord)”.")
+        }
+        // What Return would press was judged by where the keyboard is now, and Tab moves it.
+        if let tab = chords.firstIndex(where: { $0.hasSuffix("tab") }),
+           chords[tab...].contains(where: { $0.hasSuffix("return") || $0.hasSuffix("space") }) {
+            throw OperatorInputRefused("Press tab by itself and see what it selects before pressing return or space.")
+        }
+        if chords.contains("cmd+v") { await paster.returnClipboard() }
+        for (index, chord) in chords.enumerated() {
+            if index > 0 { try await Task.sleep(for: .milliseconds(60)) }
+            try synthesizer.pressKey(chord)
+        }
+        return "Pressed \(chords.joined(separator: ", "))."
+    }
+
     private func type(_ text: String, replacing: Bool, submitting: Bool) async throws -> String {
         try allowKeyboard()
-        let field = probe.focusedElement()
-        if field?.isSecure == true {
+        if probe.focusedElement()?.isSecure == true {
             throw OperatorInputRefused("A password field has the keyboard. Ask the user to fill it in themselves.")
         }
         if replacing {
@@ -188,23 +253,40 @@ public struct MacDesktop: OperatorDesktop {
         guard try await paster.paste(text) == .pasted else {
             throw OperatorInputRefused("Nothing accepted the text: no text field has the keyboard. Click the field first.")
         }
+        // The app has the text; the field may need a moment to show it.
+        var value: String?
+        for attempt in 0..<5 {
+            if attempt > 0 { try await Task.sleep(for: .milliseconds(80)) }
+            value = probe.focusedElement()?.value
+            if value.map({ Self.contains($0, text) }) ?? true { break }
+        }
+        let isThere = value.map { Self.contains($0, text) }
         var report = "Entered the text."
-        if let value = probe.focusedElement()?.value {
-            report = value.contains(text) ? "Entered the text; the field contains it."
-                : "Entered the text; the field now reads “\(value.suffix(300))”."
+        if isThere == true {
+            report = "Entered the text; the field contains it."
+        } else if let value, !OperatorActionFacts.isTerminal(windows.frontmost()?.bundleID) {
+            report = "Entered the text; the field now reads “\(Self.oneLine(String(value.suffix(300))))”."
         }
-        if submitting {
-            try synthesizer.pressKey("return")
-            report += " Pressed return."
-        }
-        return report
+        guard submitting else { return report }
+        // Return sends whatever is in the field, so it has to be the text.
+        guard isThere != false else { return "\(report) Return was not pressed, because the text does not seem to be there." }
+        try Task.checkCancellation()
+        try synthesizer.pressKey("return")
+        return "\(report) Pressed return."
     }
 
-    /// Keys go to whichever app is in front, so that is the one that has to be allowed.
+    /// The app in front, and whatever has the keyboard if that is something else.
+    private func keyboardOwners() -> [DesktopWindows.Window] {
+        [windows.frontmost(), probe.focusedProcess().flatMap(windows.window(ofProcess:))].compactMap { $0 }
+    }
+
     private func allowKeyboard() throws {
-        let front = windows.frontmost()
-        if PrivacyFilter.isExcluded(front) {
-            throw OperatorInputRefused("\(front?.appName ?? "The front app") is in front, and the user has hidden it from you.")
+        let owners = keyboardOwners()
+        if let hidden = owners.first(where: PrivacyFilter.isExcluded) {
+            throw OperatorInputRefused("\(hidden.appName) has the keyboard, and the user has hidden it from you.")
+        }
+        if owners.contains(where: { $0.processID == ProcessInfo.processInfo.processIdentifier }) {
+            throw OperatorInputRefused("A window of this assistant has the keyboard. Click the window the input is meant for first.")
         }
     }
 
@@ -231,35 +313,26 @@ public struct MacDesktop: OperatorDesktop {
     // MARK: - Details
 
     private static func name(_ window: DesktopWindows.Window) -> String {
-        window.title.isEmpty || PrivacyFilter.isExcluded(window) ? window.appName : "\(window.appName), window “\(window.title.prefix(120))”"
+        window.title.isEmpty || PrivacyFilter.isExcluded(window) ? window.appName
+            : "\(window.appName), window “\(oneLine(String(window.title.prefix(120))))”"
+    }
+
+    /// Text from the screen, as it may appear in a sentence of the app's own.
+    static func oneLine(_ text: String) -> String {
+        PrivacyFilter().redactSensitiveText(text.split(whereSeparator: \.isNewline).joined(separator: " "))
+    }
+
+    /// Whether a field shows the end of what was entered, however it wraps the lines.
+    static func contains(_ value: String, _ text: String) -> Bool {
+        value.filter { !$0.isWhitespace }.contains(String(text.filter { !$0.isWhitespace }.suffix(60)))
     }
 
     private static func distance(_ points: Double) -> Int32 { Int32(min(max(points, -4000), 4000).rounded()) }
-
-    private static func submits(_ keys: String) -> Bool {
-        chords(in: keys).contains { $0.hasSuffix("return") || $0.hasSuffix("enter") }
-    }
-
-    /// "cmd+a delete" is two presses; names are brought to the spelling the synthesizer knows.
-    static func chords(in keys: String) -> [String] {
-        let joined = keys.lowercased()
-            .replacingOccurrences(of: #"\s*\+\s*"#, with: "+", options: .regularExpression)
-        return joined.split { $0.isWhitespace || $0 == "," }.prefix(20).map { chord in
-            chord.split(separator: "+").map { aliases[String($0)] ?? String($0) }.joined(separator: "+")
-        }.filter { !$0.isEmpty }
-    }
-
-    private static let aliases = [
-        "⌘": "cmd", "⇧": "shift", "⌥": "option", "⌃": "ctrl", "⏎": "return", "meta": "cmd",
-        "arrowup": "up", "arrowdown": "down", "arrowleft": "left", "arrowright": "right",
-        "page_up": "pageup", "pgup": "pageup", "page_down": "pagedown", "pgdn": "pagedown",
-        "del": "delete", "spacebar": "space", "forward_delete": "forwarddelete",
-    ]
 }
 
 private extension PrivacyFilter {
-    static func isExcluded(_ window: DesktopWindows.Window?) -> Bool {
-        window.map { isWindowExcluded(bundleID: $0.bundleID, windowTitle: $0.title) } ?? false
+    static func isExcluded(_ window: DesktopWindows.Window) -> Bool {
+        isWindowExcluded(bundleID: window.bundleID, windowTitle: window.title)
     }
 }
 

@@ -23,7 +23,7 @@ public enum OperatorEffect: String, Sendable, CaseIterable, Codable {
 
     private var severity: Int { Self.allCases.firstIndex(of: self) ?? 0 }
 
-    static func worse(_ a: OperatorEffect, _ b: OperatorEffect) -> OperatorEffect {
+    public static func worse(_ a: OperatorEffect, _ b: OperatorEffect) -> OperatorEffect {
         a.severity >= b.severity ? a : b
     }
 }
@@ -52,88 +52,113 @@ public enum OperatorConfirmation: Sendable, Equatable {
 public struct OperatorActionFacts: Sendable, Equatable {
     /// What the model said the input does.
     public var declared: OperatorEffect
-    /// The name the model gave the target, and what the control under the pointer calls itself.
+    /// The name the model gave the target, and what is under the pointer calls itself.
     public var labels: [String]
-    /// The chord about to be pressed, such as `cmd+return`.
-    public var keys: String?
+    /// The buttons the input would press, by a click or by Return.
+    public var buttons: [String]
+    /// The presses about to be sent, as ``KeyChords`` spells them.
+    public var chords: [String]
+    /// The app that has the keyboard.
     public var bundleID: String?
+    /// Whether the keyboard is in a field of several lines on a web page. Return sends
+    /// the message in nearly every chat on the web.
+    public var isWebComposer: Bool
 
-    public init(declared: OperatorEffect, labels: [String] = [], keys: String? = nil, bundleID: String? = nil) {
+    public init(
+        declared: OperatorEffect, labels: [String] = [], buttons: [String] = [], chords: [String] = [],
+        bundleID: String? = nil, isWebComposer: Bool = false
+    ) {
         self.declared = declared
         self.labels = labels
-        self.keys = keys
+        self.buttons = buttons
+        self.chords = chords
         self.bundleID = bundleID
+        self.isWebComposer = isWebComposer
     }
 
     public var effect: OperatorEffect {
         var worst = declared
         for label in labels { worst = .worse(worst, Self.effect(ofLabel: label)) }
-        if let keys { worst = .worse(worst, Self.effect(ofKeys: keys, bundleID: bundleID)) }
+        for button in buttons { worst = .worse(worst, Self.effect(ofLabel: button, isButton: true)) }
+        for chord in chords { worst = .worse(worst, Self.effect(ofChord: chord, bundleID: bundleID, isWebComposer: isWebComposer)) }
         return worst
     }
 
     // MARK: - Reading labels
 
-    /// Longer than this and it is content — a mail titled "account deletion notice" —
-    /// rather than the name of a control.
-    private static let longestControlName = 24
-
-    static func effect(ofLabel label: String) -> OperatorEffect {
-        let text = label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.count <= longestControlName,
-              !notActions.contains(where: text.contains) else { return .none }
-        let words = Set(text.split { !$0.isLetter }.map(String.init))
-        var worst = OperatorEffect.none
-        for (effect, vocabulary) in vocabularies {
-            // Latin words are matched whole ("post" is not "posture"); Japanese and
-            // Korean do not separate words, so theirs are matched anywhere.
-            let hit = vocabulary.contains { term in
-                if term.contains(" ") { return text.contains(term) }
-                return term.first?.isASCII == true ? words.contains(term) : text.contains(term)
-            }
-            if hit { worst = .worse(worst, effect) }
+    /// - Parameter isButton: a name longer than this is content — a mail titled "account
+    ///   deletion notice" — unless it is known to be on a button.
+    static func effect(ofLabel label: String, isButton: Bool = false) -> OperatorEffect {
+        let text = label.lowercased().replacingOccurrences(of: "’", with: "'").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= (isButton ? 80 : 24) else { return .none }
+        return vocabulary.reduce(.none) { worst, entry in
+            entry.expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil ? worst : .worse(worst, entry.effect)
         }
-        return worst
     }
 
-    /// Names of places and states that contain an action's name: the Sent folder, the
-    /// order history, the sender column.
-    private static let notActions = [
-        "済み", "済", "履歴", "送信者", "送信元", "送信先", "送信日", "送信トレイ", "削除しない", "送信しない", "許可しない",
-        "history", "don't", "do not", "내역", "보낸", "안 함", "허용 안",
+    /// What buttons say, by effect.
+    ///
+    /// Only the action itself counts. In Japanese and Korean the noun has to end the name
+    /// or be made a verb: "送信" and "送信する" send, "送信済み" and "送信履歴" are places. In
+    /// English the word has to stand alone and not be negated.
+    static let words: [(effect: OperatorEffect, japanese: [String], korean: [String], english: [String])] = [
+        (.pay, ["購入", "決済", "支払い", "支払", "課金", "送金", "振込", "振り込み"],
+         ["구매", "결제", "주문", "송금", "이체"],
+         ["buy", "purchase", "pay", "checkout", "subscribe", "place order", "place your order", "confirm order"]),
+        (.delete, ["削除", "消去", "破棄", "初期化", "リセット", "退会", "解約", "上書き", "上書き保存"],
+         ["삭제", "지우기", "초기화", "비우기", "탈퇴", "해지"],
+         ["delete", "erase", "trash", "discard", "reset", "replace", "remove permanently"]),
+        (.send, ["送信", "投稿", "公開", "ポスト", "応募", "提出"],
+         ["보내기", "전송", "게시", "제출"],
+         ["send", "post", "publish", "submit", "tweet"]),
+        (.permission, ["許可", "承認", "同意"], ["허용", "승인", "동의"],
+         ["allow", "authorize", "approve", "grant", "agree"]),
+        (.install, ["インストール"], ["설치"], ["install"]),
     ]
 
-    private static let vocabularies: [(OperatorEffect, [String])] = [
-        (.pay, ["購入", "支払", "決済", "注文を確定", "注文する", "課金", "今すぐ買う",
-                "buy", "purchase", "pay", "checkout", "subscribe", "place order", "place your order",
-                "구매", "결제", "주문하기"]),
-        (.delete, ["削除", "消去", "ゴミ箱", "ごみ箱", "破棄", "空にする", "初期化",
-                   "delete", "erase", "trash", "discard", "empty trash", "reset",
-                   "삭제", "지우기", "휴지통", "초기화"]),
-        (.send, ["送信", "投稿", "公開", "送る", "共有する",
-                 "send", "post", "publish", "submit", "tweet",
-                 "보내기", "전송", "게시", "제출"]),
-        (.permission, ["許可", "承認", "同意",
-                       "allow", "authorize", "approve", "grant", "agree",
-                       "허용", "승인", "동의"]),
-        (.install, ["インストール", "install", "설치"]),
+    /// Names that are whole phrases or already verbs.
+    static let phrases: [(effect: OperatorEffect, phrases: [String])] = [
+        (.pay, ["注文を確定", "注文する", "今すぐ買う", "支払う", "振り込む", "주문하기"]),
+        (.delete, ["ゴミ箱に", "ごみ箱に", "ゴミ箱を空", "ごみ箱を空", "空にする", "消す", "置き換える", "保存しない", "don't save", "저장 안 함", "휴지통"]),
+        (.send, ["送る", "共有する"]),
     ]
+
+    private static let vocabulary: [(effect: OperatorEffect, expression: NSRegularExpression)] = {
+        func alternatives(_ terms: [String]) -> String {
+            terms.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
+        }
+        var patterns = words.flatMap { entry in
+            // "Purchase history" is a place, and "delete history" is not.
+            let isPlace = entry.effect == .delete ? "" : "(?! (history|settings|options|date|details))"
+            return [
+                (entry.effect, "(\(alternatives(entry.japanese)))(?=$|する|します(?!か)|して|を確定|[\\s!！)）、。])"),
+                (entry.effect, "(\(alternatives(entry.korean)))(?=$|하기|합니다|하고|해요|\\s*확정|[!)])"),
+                (entry.effect, "(?<!don't |not |never |undo |cancel )\\b(\(alternatives(entry.english)))\\b\(isPlace)"),
+            ]
+        }
+        patterns += phrases.map { ($0.effect, alternatives($0.phrases)) }
+        return patterns.compactMap { effect, pattern in
+            (try? NSRegularExpression(pattern: pattern)).map { (effect, $0) }
+        }
+    }()
 
     // MARK: - Reading keys
 
-    static func effect(ofKeys keys: String, bundleID: String?) -> OperatorEffect {
-        let parts = Set(keys.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) })
-        let command = !parts.isDisjoint(with: ["cmd", "command", "super"])
-        let submits = !parts.isDisjoint(with: ["return", "enter"])
-        let erases = !parts.isDisjoint(with: ["delete", "backspace"])
-        if submits, let bundleID, terminals.contains(bundleID) { return .run }
-        if submits, let bundleID, messengers.contains(bundleID), parts.isDisjoint(with: ["shift", "option", "alt"]) {
-            return .send
+    static func effect(ofChord chord: String, bundleID: String?, isWebComposer: Bool = false) -> OperatorEffect {
+        let parts = Set(chord.split(separator: "+").map(String.init))
+        let modifiers = parts.intersection(["cmd", "ctrl", "option", "shift"])
+        if parts.contains("return") {
+            if isTerminal(bundleID) { return .run }
+            if modifiers.contains("cmd") { return .send }
+            // With a modifier it is a line break in all of them.
+            if modifiers.isEmpty, isWebComposer || bundleID.map(messengers.contains) == true { return .send }
         }
-        if submits, command { return .send }
-        if erases, command, bundleID == "com.apple.finder" { return .delete }
+        if parts.contains("delete"), modifiers.contains("cmd"), bundleID == "com.apple.finder" { return .delete }
+        if bundleID == "com.apple.mail", parts == ["cmd", "shift", "d"] { return .send }
         return .none
     }
+
+    public static func isTerminal(_ bundleID: String?) -> Bool { bundleID.map(terminals.contains) ?? false }
 
     private static let terminals: Set<String> = [
         "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
@@ -145,4 +170,34 @@ public struct OperatorActionFacts: Sendable, Equatable {
         "com.apple.MobileSMS", "jp.naver.line.mac", "com.kakao.KakaoTalkMac", "net.whatsapp.WhatsApp",
         "org.telegram.desktop", "ru.keepcoder.Telegram", "com.facebook.archon", "us.zoom.xos",
     ]
+
+    // MARK: - Reading addresses
+
+    /// A web address can carry what is on the screen to whoever runs the server, and a
+    /// page can ask for one to be opened. So opening one counts as sending when it holds
+    /// more than a place to go, unless the user named the site or it is a search.
+    public static func effect(ofOpening address: String, saidByUser words: String) -> OperatorEffect {
+        let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parts = URLComponents(string: text.contains("://") ? text : "https://\(text)"),
+              ["http", "https"].contains(parts.scheme?.lowercased()), let host = parts.host?.lowercased() else { return .none }
+        let isPlain = parts.user == nil && parts.password == nil && (parts.query ?? "").isEmpty && (parts.fragment ?? "").count <= 40
+            && host.count <= 60 && !host.split(separator: ".").contains { $0.count > 24 }
+            && parts.path.count <= 60 && !parts.path.split(separator: "/").contains { $0.count > 24 }
+            && parts.path.range(of: #"\d{4,}"#, options: .regularExpression) == nil
+        if isPlain || isSearch(host: host, path: parts.path) { return .none }
+        let said = words.lowercased()
+        let names = host.split(separator: ".").dropLast().map(String.init).filter { $0.count >= 3 && $0 != "www" }
+        return names.contains(where: said.contains) ? .none : .send
+    }
+
+    /// Only the search service itself sees what is asked there.
+    private static func isSearch(host: String, path: String) -> Bool {
+        let site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        if site.hasPrefix("google."), path == "/search" || path.hasPrefix("/maps") { return true }
+        if site.hasPrefix("amazon."), path == "/s" { return true }
+        return [
+            "youtube.com/results", "bing.com/search", "duckduckgo.com/", "search.yahoo.co.jp/search", "github.com/search",
+            "x.com/search", "search.naver.com/search.naver",
+        ].contains("\(site)\(path)") || site.hasSuffix(".wikipedia.org")
+    }
 }

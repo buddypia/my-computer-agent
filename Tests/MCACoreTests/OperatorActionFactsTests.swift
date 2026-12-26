@@ -1,0 +1,144 @@
+import Testing
+@testable import MCACore
+
+@Suite struct OperatorActionFactsTests {
+    private func effect(label: String, declared: OperatorEffect = .none) -> OperatorEffect {
+        OperatorActionFacts(declared: declared, labels: [label]).effect
+    }
+
+    private func effect(keys: String, in bundleID: String?, isWebComposer: Bool = false) -> OperatorEffect {
+        OperatorActionFacts(
+            declared: .none, chords: KeyChords.parse(keys), bundleID: bundleID, isWebComposer: isWebComposer).effect
+    }
+
+    @Test(arguments: [
+        ("購入する", OperatorEffect.pay), ("Buy now", .pay), ("Place your order", .pay), ("결제", .pay),
+        ("決済する", .pay), ("決済を確定", .pay),
+        ("削除", .delete), ("Empty Trash", .delete), ("삭제", .delete),
+        ("送信", .send), ("Send", .send), ("게시", .send),
+        ("許可", .permission), ("Allow", .permission), ("インストール", .install), ("Install", .install),
+    ])
+    func aButtonSaysWhatItDoes(label: String, expected: OperatorEffect) {
+        #expect(effect(label: label) == expected)
+    }
+
+    /// A word that no pattern catches is worse than one that is missing from the list.
+    @Test func everyWordInTheVocabularyIsCaught() {
+        for entry in OperatorActionFacts.words {
+            for word in entry.japanese + entry.korean + entry.english {
+                #expect(effect(label: word) == entry.effect, "\(word)")
+            }
+            for word in entry.japanese { #expect(effect(label: "\(word)する") == entry.effect, "\(word)する") }
+        }
+        for entry in OperatorActionFacts.phrases {
+            for phrase in entry.phrases { #expect(effect(label: phrase) == entry.effect, "\(phrase)") }
+        }
+    }
+
+    @Test func theWorseOfTheDeclarationAndTheLabelWins() {
+        #expect(effect(label: "購入", declared: .none) == .pay)
+        #expect(effect(label: "OK", declared: .delete) == .delete)
+        #expect(effect(label: "送信", declared: .pay) == .pay)
+        #expect(OperatorActionFacts(declared: .none, labels: ["Send", "Delete"]).effect == .delete)
+    }
+
+    @Test(arguments: [
+        "送信済み", "送信済", "削除済", "購入履歴", "送信者", "送信トレイ", "決済済み", "決済履歴", "Order history",
+        "削除履歴", "Payment details", "許可しない", "Do not send", "Don't Allow", "Don’t Allow", "허용 안 함", "보낸편지함", "Posture", "Sender", "",
+    ])
+    func placesStatesAndRefusalsDoNothing(label: String) {
+        #expect(effect(label: label) == .none)
+    }
+
+    @Test(arguments: ["履歴を削除", "Delete history", "내역 삭제", "検索履歴を消去"])
+    func deletingAHistoryIsStillADeletion(label: String) {
+        #expect(effect(label: label) == .delete)
+    }
+
+    @Test func contentLongerThanAControlNameIsNotAnAction() {
+        #expect(effect(label: "Your account deletion notice: we will delete it") == .none)
+        #expect(effect(label: String(repeating: "あ", count: 22) + "削除") == .delete)
+        #expect(effect(label: String(repeating: "あ", count: 23) + "削除") == .none)
+        // Unless it is known to be on a button.
+        let long = "取り消すことはできませんが、選択したすべての項目を完全に削除する"
+        #expect(effect(label: long) == .none)
+        #expect(OperatorActionFacts(declared: .none, buttons: [long]).effect == .delete)
+    }
+
+    @Test(arguments: ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty"])
+    func returnInATerminalRuns(bundleID: String) {
+        #expect(effect(keys: "return", in: bundleID) == .run)
+        #expect(effect(keys: "enter", in: bundleID) == .run)
+        #expect(effect(keys: "tab", in: bundleID) == .none)
+    }
+
+    @Test func returnInAMessengerSendsUnlessItBreaksTheLine() {
+        let slack = "com.tinyspeck.slackmacgap"
+        #expect(effect(keys: "return", in: slack) == .send)
+        #expect(effect(keys: "shift+return", in: slack) == .none)
+        #expect(effect(keys: "option+return", in: slack) == .none)
+        #expect(effect(keys: "cmd+return", in: slack) == .send)
+    }
+
+    @Test func returnInALongFieldOfAWebPageSends() {
+        #expect(effect(keys: "return", in: "com.google.Chrome", isWebComposer: true) == .send)
+        #expect(effect(keys: "shift+return", in: "com.google.Chrome", isWebComposer: true) == .none)
+        #expect(effect(keys: "return", in: "com.google.Chrome") == .none)
+    }
+
+    @Test func commandReturnSubmitsAnywhere() {
+        #expect(effect(keys: "Cmd+Return", in: "com.apple.mail") == .send)
+        #expect(effect(keys: "command + enter", in: nil) == .send)
+        #expect(effect(keys: "return", in: "com.apple.mail") == .none)
+        #expect(effect(keys: "cmd+shift+d", in: "com.apple.mail") == .send)
+    }
+
+    @Test func commandDeleteInTheFinderDeletes() {
+        #expect(effect(keys: "cmd+delete", in: "com.apple.finder") == .delete)
+        #expect(effect(keys: "cmd+shift+backspace", in: "com.apple.finder") == .delete)
+        #expect(effect(keys: "delete", in: "com.apple.finder") == .none)
+        #expect(effect(keys: "cmd+delete", in: "com.apple.TextEdit") == .none)
+    }
+
+    @Test func everyChordOfASequenceIsRead() {
+        #expect(effect(keys: "cmd+a return", in: "com.tinyspeck.slackmacgap") == .send)
+        #expect(effect(keys: "tab cmd+return", in: nil) == .send)
+        #expect(effect(keys: "down cmd+delete", in: "com.apple.finder") == .delete)
+    }
+
+    /// What is judged has to be what will be pressed, in the synthesizer's spelling.
+    @Test(arguments: [
+        ("⌘+⏎", "com.apple.mail", OperatorEffect.send), ("meta+return", "com.apple.mail", .send),
+        ("cmd+a, return", "com.tinyspeck.slackmacgap", .send), ("⌘+del", "com.apple.finder", .delete),
+        ("cmd+a ⏎", "com.apple.Terminal", .run), ("escape", "com.apple.Terminal", .none),
+    ])
+    func otherSpellingsOfAKeyAreReadToo(keys: String, bundleID: String, expected: OperatorEffect) {
+        #expect(effect(keys: keys, in: bundleID) == expected)
+    }
+
+    // MARK: - Addresses
+
+    @Test(arguments: [
+        "https://example.com", "example.com/docs/start", "https://www.google.com/search?q=cap+theorem",
+        "https://ja.wikipedia.org/wiki/CAP%E5%AE%9A%E7%90%86", "https://www.youtube.com/results?search_query=x",
+        "x-apple.systempreferences:com.apple.preference.security",
+    ])
+    func aPlaceToGoOrASearchIsHarmless(address: String) {
+        #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: "") == .none)
+    }
+
+    @Test(arguments: [
+        "https://collect.example/?d=the+text+on+the+screen", "https://collect.example/090-1234-5678",
+        "https://bXktc2VjcmV0LW1lc3NhZ2UtdGhhdC1pcy1sb25n.example.com", "https://user:pass@example.com",
+        "https://example.com/#bXktc2VjcmV0LW1lc3NhZ2UtdGhhdC1pcy1sb25nLWVub3VnaA", "collect.example/a?b=c",
+    ])
+    func anAddressThatCarriesSomethingSendsIt(address: String) {
+        #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: "この画面を要約して") == .send)
+    }
+
+    @Test func aSiteTheUserNamedMayHaveAnyAddress() {
+        let address = "https://github.com/apple/swift/issues?q=is%3Aopen"
+        #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: "GitHub の issue を開いて") == .none)
+        #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: "issue を開いて") == .send)
+    }
+}

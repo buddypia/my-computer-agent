@@ -3,8 +3,8 @@ import MCACore
 
 /// Notices when the person at the Mac wants it back.
 ///
-/// While the operator is working, moving the mouse with intent, clicking or typing
-/// takes over at once — nobody should have to find a button to get their own
+/// While the operator is working, moving the mouse with intent, clicking, scrolling or
+/// typing takes over at once — nobody should have to find a button to get their own
 /// computer back. Escape twice stops the work from anywhere.
 ///
 /// The operator's own events carry ``AgentInputFeedback/eventSourceTag`` and are
@@ -25,7 +25,8 @@ public final class HumanInputMonitor {
     public func start() {
         guard monitors.isEmpty else { return }
         let mask: NSEvent.EventTypeMask = [
-            .mouseMoved, .leftMouseDragged, .leftMouseDown, .rightMouseDown, .keyDown,
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .scrollWheel, .keyDown,
         ]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
             MainActor.assumeIsolated { self?.handle(event) }
@@ -57,7 +58,12 @@ public final class HumanInputMonitor {
         case .keyDown:
             // The operator's shortcuts are ⌃⌥ and ⌥ chords; pressing one is a command to it.
             event.modifierFlags.contains(.option) ? .ignored : .key
-        case .leftMouseDown, .rightMouseDown: .click
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: .click
+        // What is still rolling after the fingers have left the trackpad is not a decision.
+        case .scrollWheel where !event.momentumPhase.isEmpty: .ignored
+        // A wheel counts lines where a trackpad counts points.
+        case .scrollWheel:
+            .move(distance: hypot(event.scrollingDeltaX, event.scrollingDeltaY) * (event.hasPreciseScrollingDeltas ? 1 : 10))
         default: .move(distance: hypot(event.deltaX, event.deltaY))
         }
         if detector.register(input, at: event.timestamp) { onTakeover?() }

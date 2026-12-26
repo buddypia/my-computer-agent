@@ -56,7 +56,8 @@ public enum OperatorAction: Sendable, Equatable {
             self = .click(
                 target: read.optionalText("target") ?? "", at: try read.point("x", "y"),
                 button: read.optionalText("button") == "right" ? .right : .left,
-                count: min(max(Int(read.optionalNumber("count") ?? 1), 1), 3), effect: read.effect)
+                // Clamped first: a number too large for an Int is a crash.
+                count: Int(min(max(read.optionalNumber("count") ?? 1, 1), 3)), effect: read.effect)
         case "drag":
             self = .drag(
                 target: read.optionalText("target") ?? "", from: try read.point("from_x", "from_y"),
@@ -72,7 +73,7 @@ public enum OperatorAction: Sendable, Equatable {
         case "open_app": self = .openApp(try read.text("name"))
         case "open_url": self = .openURL(try read.text("url"))
         case "zoom": self = .zoom(try read.rect())
-        case "look_at_display": self = .look(display: Int(try read.number("number")))
+        case "look_at_display": self = .look(display: Int(min(max(try read.number("number"), 0), 1000)))
         case "wait": self = .wait(seconds: min(max(try read.number("seconds"), 0.2), 10))
         case "point_out":
             let marks = (object["marks"] as? [[String: Any]] ?? []).map { Arguments(tool: call.name, values: $0) }

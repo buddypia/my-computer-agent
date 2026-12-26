@@ -23,6 +23,14 @@ public struct OperatorConfirmationRequest: Sendable, Equatable {
     public var action: OperatorAction
     public var effect: OperatorEffect
     public var kind: OperatorConfirmation
+    public var facts: OperatorActionFacts
+
+    public init(action: OperatorAction, effect: OperatorEffect, kind: OperatorConfirmation, facts: OperatorActionFacts) {
+        self.action = action
+        self.effect = effect
+        self.kind = kind
+        self.facts = facts
+    }
 }
 
 /// One conversation with the operator: look, take one step, look again.
@@ -43,8 +51,6 @@ public actor OperatorSession {
     }
 
     private static let log = Logger(subsystem: "com.buddypia.mca", category: "Operator")
-    /// A page that asks twice ("Delete" and then "Delete" again in its dialog) is one decision.
-    private static let consentLasts: Duration = .seconds(12)
     /// Inputs in a row that changed nothing before a stronger model takes over.
     private static let stuckLimit = 2
     /// How long a picture taken before the user spoke still counts as what they see.
@@ -57,6 +63,8 @@ public actor OperatorSession {
     private let settings: Settings
     private let confirm: @Sendable (OperatorConfirmationRequest) async -> Bool
     private let emit: @Sendable (OperatorEvent) -> Void
+    /// The clock that consent runs out by.
+    private let now: @Sendable () -> ContinuousClock.Instant
 
     private var history: [OperatorItem] = []
     /// Instructions the model has not been told about yet. Someone who pauses mid-sentence
@@ -66,16 +74,29 @@ public actor OperatorSession {
     private var tools: [ToolDefinition] = []
     private var turn: Task<Void, Never>?
     private var isUserSpeaking = false
-    private var consent: (effect: OperatorEffect, until: ContinuousClock.Instant)?
+    private var isUserTyping = false
+    private var consent: Consent?
+    /// The user's own words, without anything read off the screen.
+    private var said: [String] = []
 
     public init(
         model: any OperatorModel, desktop: any OperatorDesktop, settings: Settings,
         confirm: @escaping @Sendable (OperatorConfirmationRequest) async -> Bool,
         emit: @escaping @Sendable (OperatorEvent) -> Void
     ) {
+        self.init(model: model, desktop: desktop, settings: settings, now: { .now }, confirm: confirm, emit: emit)
+    }
+
+    init(
+        model: any OperatorModel, desktop: any OperatorDesktop, settings: Settings,
+        now: @escaping @Sendable () -> ContinuousClock.Instant,
+        confirm: @escaping @Sendable (OperatorConfirmationRequest) async -> Bool,
+        emit: @escaping @Sendable (OperatorEvent) -> Void
+    ) {
         self.model = model
         self.desktop = desktop
         self.settings = settings
+        self.now = now
         self.confirm = confirm
         self.emit = emit
     }
@@ -88,6 +109,7 @@ public actor OperatorSession {
     public func getReady() async {
         guard turn == nil, let shot = try? await desktop.look(display: nil), turn == nil else { return }
         show(shot)
+        history = OperatorItem.keepingNewestPictures(history)
         await model.prepare(OperatorRequest(
             instructions: OperatorPrompt.instructions, tools: tools, items: history + [Self.current(shot)]))
     }
@@ -96,10 +118,15 @@ public actor OperatorSession {
     /// may well be "no, not that one".
     public func setUserSpeaking(_ speaking: Bool) { isUserSpeaking = speaking }
 
+    /// Nor while they are typing to the operator: the keyboard is in its text field.
+    public func setUserTyping(_ typing: Bool) { isUserTyping = typing }
+
     /// Starts on a new instruction, in place of whatever is running.
     public func submit(_ request: String) {
         isUserSpeaking = false
+        consent = nil
         unheard.append(request)
+        said = (said + [request]).suffix(8)
         let previous = turn
         previous?.cancel()
         turn = Task {
@@ -111,18 +138,20 @@ public actor OperatorSession {
 
     /// Ends the running turn. The conversation stays, so "go on" still means something.
     public func stop() async {
-        let running = turn
+        // It stays the current turn until it has let go of the mouse and the keyboard, so
+        // that whatever is submitted meanwhile waits for it.
+        guard let running = turn else { return }
+        running.cancel()
+        await running.value
+        guard turn == running else { return }
         turn = nil
-        running?.cancel()
-        await running?.value
-        // Something newer may have been submitted while this one was letting go.
-        guard turn == nil, !unheard.isEmpty else { return }
-        history.append(.user(unheard.joined(separator: "\n"), picture: nil))
-        unheard = []
+        consent = nil
+        leave("[The user stopped this. Leave it unless they ask you to go on.]")
     }
 
     public func close() async {
         await stop()
+        await desktop.putBack()
         await model.close()
     }
 
@@ -142,11 +171,20 @@ public actor OperatorSession {
         } catch {
             guard !Task.isCancelled else { return }
             Self.log.error("Turn failed: \(String(describing: error), privacy: .public)")
+            // Or the next request, whatever it is about, would start this one again.
+            leave("[This failed and has ended. Leave it unless the user asks for it again.]")
             emit(.failed(Self.failure(for: error)))
         }
     }
 
-    /// Adds the instruction, what it refers to, and the screen as it is now.
+    /// Closes a turn that was not finished.
+    private func leave(_ note: String) {
+        if !unheard.isEmpty { history.append(.user(unheard.joined(separator: "\n"), picture: nil)) }
+        unheard = []
+        history.append(.user(note, picture: nil))
+    }
+
+    /// Adds the screen as it is now, what the instruction refers to, and the instruction.
     private func begin() async throws {
         forgetOldTurns()
         let shown = screen
@@ -154,18 +192,18 @@ public actor OperatorSession {
         try Task.checkCancellation()
         let situation = await desktop.situation(on: shot.view, in: model.coordinates)
         try Task.checkCancellation()
-        let request = unheard.joined(separator: "\n")
-        unheard = []
-        let words = situation.isEmpty ? request : "\(request)\n\n[Context, not part of the request]\n\(situation)"
         // The picture handed over while the user was talking is good as long as the screen
         // still looks like that. Sending only the words is what makes the answer quick.
-        if let shown, shown.view == shot.view, shot.takenAt - shown.takenAt < Self.freshness,
-           !shown.grid.isVisiblyDifferent(from: shot.grid) {
-            history += [Self.current(shown), .user(words, picture: nil)]
+        if let shown, shown.view == shot.view, shot.takenAt - shown.takenAt < Self.freshness, shot.grid.stillShows(shown.grid) {
+            history.append(Self.current(shown))
         } else {
             show(shot)
-            history.append(.user(words, picture: shot.jpeg))
+            history.append(Self.current(shot))
         }
+        // An entry of its own: a selection must not be able to pass for the user's words.
+        if !situation.isEmpty { history.append(.user("[What the user has in front of them]\n\(situation)", picture: nil)) }
+        history.append(.user(unheard.joined(separator: "\n"), picture: nil))
+        unheard = []
     }
 
     private func work() async throws {
@@ -173,6 +211,7 @@ public actor OperatorSession {
         var stuck = 0
         var last: ToolCall?
         for _ in 0..<settings.maximumSteps {
+            try Task.checkCancellation()
             let (text, call) = try await ask(effort)
             if !text.isEmpty { history.append(.assistant(text)) }
             guard let call else { return emit(.finished(text)) }
@@ -182,7 +221,7 @@ public actor OperatorSession {
             let outcome = try await carryOut(call)
             record(call, outcome)
 
-            stuck = outcome.worked && !isRepeat ? 0 : stuck + 1
+            if isRepeat || outcome.worked == false { stuck += 1 } else if outcome.worked == true { stuck = 0 }
             if stuck >= Self.stuckLimit { effort = .careful }
             emit(.thinking)
         }
@@ -214,8 +253,8 @@ public actor OperatorSession {
     private struct Outcome {
         var report: String
         var picture: Data?
-        /// Whether the step did what it was for, as far as can be told.
-        var worked = true
+        /// Whether the step did what it was for, as far as can be told. `nil` for a mere look.
+        var worked: Bool? = true
     }
 
     private func carryOut(_ call: ToolCall) async throws -> Outcome {
@@ -226,48 +265,113 @@ public actor OperatorSession {
             return Outcome(report: error.description, worked: false)
         } catch let refusal as OperatorInputRefused {
             // The reason may be on the screen by now: a dialog, a password field.
-            let shot = try await desktop.look(display: nil)
-            show(shot)
+            let shot = try await lookAgain()
             return Outcome(report: "Not done. \(refusal.description)", picture: shot.jpeg, worked: false)
-        } catch EventSynthesizer.SynthesizerError.unknownKey(let key) {
-            return Outcome(report: "Not done. There is no key named “\(key)”.", worked: false)
         } catch EventSynthesizer.SynthesizerError.accessibilityPermissionDenied {
             throw OperatorFailure.inputUnavailable
+        } catch let error as EventSynthesizer.SynthesizerError {
+            return Outcome(report: "Not done. \(error.localizedDescription)", worked: false)
         }
     }
 
     private func send(_ action: OperatorAction, for call: ToolCall) async throws -> Outcome {
         guard let before = screen else { throw OperatorFailure.screenUnavailable("No screenshot yet.") }
-        try await waitForSilence()
-        guard try await isAllowed(action, on: before.view) else {
-            return Outcome(report: "The user said no to this. Do not try it again; ask what they want instead.")
-        }
+        try await waitForUser()
+        if let instead = try await objection(to: action, before: before) { return instead }
         emit(.acting(action))
-        let done = try await desktop.perform(action, on: before.view, in: model.coordinates)
-        let shot: ScreenShot, changed: Bool
+        let done: String
         do {
-            (shot, changed) = try await desktop.look(after: action, before: before)
+            done = try await desktop.perform(action, on: before.view, in: model.coordinates)
+        } catch where !(error is OperatorInputRefused || error is EventSynthesizer.SynthesizerError) {
+            // The next turn has to know, or it would send it again.
+            record(call, Outcome(report: "Interrupted. Part or all of it may have been sent: check the screen before repeating it."))
+            throw error
+        }
+        let shot: ScreenShot, change: ScreenChange
+        do {
+            (shot, change) = try await desktop.look(after: action, before: before)
         } catch {
-            // The input is out. The next turn has to know, or it would send it again.
             record(call, Outcome(report: "\(done) The user stepped in before the result could be seen."))
             throw error
         }
         show(shot)
-        let effect = changed ? "The screen changed." : """
-            No visible change. The input may not have worked: do not repeat it or assume that it did.
-            """
-        return Outcome(report: "\(done) \(effect) Current screen:", picture: shot.jpeg, worked: changed)
+        let effect = switch change {
+        case .clear: "The screen changed."
+        case .slight: "Only something small on the screen changed."
+        case .none: "No visible change. The input may not have worked: do not repeat it or assume that it did."
+        }
+        return Outcome(report: "\(done) \(effect) Current screen:", picture: shot.jpeg, worked: change != .none)
     }
 
-    private func isAllowed(_ action: OperatorAction, on view: ScreenView) async throws -> Bool {
-        let effect = await desktop.facts(about: action, on: view, in: model.coordinates).effect
-        let kind = OperatorConfirmation.required(for: effect, actsWithoutAsking: settings.actsWithoutAsking)
-        guard kind != .none else { return true }
-        if effect != .pay, let consent, consent.effect == effect, ContinuousClock.now < consent.until { return true }
-        let agreed = await confirm(OperatorConfirmationRequest(action: action, effect: effect, kind: kind))
+    // MARK: - Asking first
+
+    /// What the user has just agreed to.
+    private struct Consent {
+        var action: OperatorAction
+        var effect: OperatorEffect
+        var facts: OperatorActionFacts
+        var until: ContinuousClock.Instant
+        var isUsed = false
+
+        /// Not used yet, it covers the same input once. Used, it covers the button of the same
+        /// name in the dialog that many apps answer with: "Delete", and then "Delete" again
+        /// is one decision. Another message, payment or command never is.
+        func covers(_ other: OperatorAction, effect: OperatorEffect, facts: OperatorActionFacts) -> Bool {
+            guard effect == self.effect, facts.bundleID == self.facts.bundleID else { return false }
+            guard case .click = action, case .click = other else { return !isUsed && other == action }
+            return (!isUsed || [.delete, .permission, .install].contains(effect))
+                && self.facts.labels.contains { name in facts.labels.contains { Self.isSame(name, $0) } }
+        }
+
+        private static func isSame(_ a: String, _ b: String) -> Bool {
+            let (a, b) = (SpokenCommand.normalize(a), SpokenCommand.normalize(b))
+            return min(a.count, b.count) >= 2 && (a.contains(b) || b.contains(a))
+        }
+    }
+
+    /// Asks the user where the input calls for it.
+    ///
+    /// - Returns: what to tell the model if the input is not to be sent.
+    private func objection(to action: OperatorAction, before: ScreenShot) async throws -> Outcome? {
+        let facts = await desktop.facts(about: action, on: before.view, in: model.coordinates)
         try Task.checkCancellation()
-        if agreed { consent = (effect, ContinuousClock.now + Self.consentLasts) }
-        return agreed
+        var effect = facts.effect
+        if case .openURL(let address) = action {
+            effect = .worse(effect, OperatorActionFacts.effect(ofOpening: address, saidByUser: said.joined(separator: "\n")))
+        }
+        // Whatever this input is, the one after it is no longer what was agreed to.
+        let given = consent
+        consent = nil
+        let kind = OperatorConfirmation.required(for: effect, actsWithoutAsking: settings.actsWithoutAsking)
+        guard kind != .none else { return nil }
+        if var given, now() < given.until, given.covers(action, effect: effect, facts: facts) {
+            if !given.isUsed {
+                given.isUsed = true
+                consent = given
+            }
+            return nil
+        }
+
+        let agreed = await confirm(OperatorConfirmationRequest(action: action, effect: effect, kind: kind, facts: facts))
+        try Task.checkCancellation()
+        guard agreed else { return Outcome(report: "The user said no to this. Do not try it again; ask what they want instead.") }
+        // "Yes" may have been the beginning of "yes, but not to her", and a countdown runs out
+        // whoever is speaking.
+        let isQuiet = try await waitForUser()
+        if case .countdown = kind, !isQuiet { return Outcome(report: "Not done: the user is talking.", worked: false) }
+        // Deciding takes time, and the input is aimed at what was there before.
+        let shot = try await desktop.look(again: before.view, closely: true)
+        let isAsBefore = await desktop.facts(about: action, on: before.view, in: model.coordinates) == facts
+        try await waitForUser()
+        consent = Consent(action: action, effect: effect, facts: facts, until: now() + .seconds(12))
+        if isAsBefore, !shot.grid.isVisiblyDifferent(from: before.grid) {
+            consent?.isUsed = true
+            return nil
+        }
+        show(shot)
+        return Outcome(
+            report: "Not done yet: the screen changed while the user was deciding. They agreed, so do it now if it still applies. Current screen:",
+            picture: shot.jpeg)
     }
 
     private func look(_ action: OperatorAction) async throws -> Outcome {
@@ -280,16 +384,15 @@ public actor OperatorSession {
             screen = shot
             return Outcome(
                 report: "A closer look, \(shot.view.imageWidth)x\(shot.view.imageHeight) pixels. Points now refer to this picture.",
-                picture: shot.jpeg)
+                picture: shot.jpeg, worked: nil)
         case .look(let display):
             let shot = try await desktop.look(display: display)
             show(shot)
-            return Outcome(report: "Display \(display):", picture: shot.jpeg)
+            return Outcome(report: "Display \(display):", picture: shot.jpeg, worked: nil)
         case .wait(let seconds):
             try await Task.sleep(for: .seconds(seconds))
-            let shot = try await desktop.look(display: nil)
-            show(shot)
-            return Outcome(report: "Waited. Current screen:", picture: shot.jpeg)
+            let shot = try await lookAgain()
+            return Outcome(report: "Waited. Current screen:", picture: shot.jpeg, worked: nil)
         case .pointOut(let marks):
             guard let view = screen?.view else { throw OperatorInputRefused("There is no screenshot to mark.") }
             let placed = marks.compactMap { mark in
@@ -311,12 +414,27 @@ public actor OperatorSession {
         }
     }
 
-    /// Holds an input while the user is talking, but not for ever: somebody else in the
-    /// room may be.
-    private func waitForSilence() async throws {
+    /// The display being worked on, which is not always the one the pointer is on.
+    private func lookAgain() async throws -> ScreenShot {
+        let shot = if let view = screen?.view {
+            try await desktop.look(again: view, closely: false)
+        } else {
+            try await desktop.look(display: nil)
+        }
+        show(shot)
+        return shot
+    }
+
+    /// Holds an input while the user is talking or typing to the operator. Talking not for
+    /// ever: it may be somebody else in the room.
+    ///
+    /// - Returns: whether they have finished.
+    @discardableResult
+    private func waitForUser() async throws -> Bool {
         let deadline = ContinuousClock.now + .seconds(15)
-        while isUserSpeaking, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(40)) }
+        while isUserTyping || (isUserSpeaking && ContinuousClock.now < deadline) { try await Task.sleep(for: .milliseconds(40)) }
         try Task.checkCancellation()
+        return !isUserSpeaking
     }
 
     // MARK: - Bookkeeping

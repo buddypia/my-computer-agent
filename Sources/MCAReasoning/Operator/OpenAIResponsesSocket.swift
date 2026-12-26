@@ -41,13 +41,13 @@ public actor OpenAIResponsesSocket: OperatorModel {
     private static let log = Logger(subsystem: "com.buddypia.mca", category: "OperatorSocket")
     /// The API allows 32 lanes and 60 minutes per connection.
     private static let maximumLanes = 30
-    private static let maximumAge: Duration = .seconds(50 * 60)
 
     private let models: Models
     private let key: @Sendable () -> String?
     private let connect: Connect
     /// Silence for this long means the answer is not coming.
     private let patience: Duration
+    private let maximumAge: Duration
     private var connection: Connection?
     private var warm: Warm?
 
@@ -55,10 +55,14 @@ public actor OpenAIResponsesSocket: OperatorModel {
         self.init(models: models, key: key, patience: .seconds(20)) { WebSocketTransport(key: $0) }
     }
 
-    init(models: Models = Models(), key: @escaping @Sendable () -> String?, patience: Duration, connect: @escaping Connect) {
+    init(
+        models: Models = Models(), key: @escaping @Sendable () -> String?, patience: Duration,
+        maximumAge: Duration = .seconds(50 * 60), connect: @escaping Connect
+    ) {
         self.models = models
         self.key = key
         self.patience = patience
+        self.maximumAge = maximumAge
         self.connect = connect
     }
 
@@ -70,7 +74,10 @@ public actor OpenAIResponsesSocket: OperatorModel {
             let connection = try open()
             let lane = connection.takeLane()
             let events = try await send(
-                body(request, items: request.items, previous: nil, generate: false), on: lane, of: connection, holding: true)
+                body(request, items: OperatorItem.keepingNewestPictures(request.items), previous: nil, generate: false),
+                on: lane, of: connection, holding: true)
+            // Another one may have been handed over while this one was being sent.
+            discardWarm()
             warm = Warm(request: request, lane: lane, connection: connection, response: Task {
                 for try await event in events {
                     if case .created(let id) = event { return id }
@@ -233,7 +240,7 @@ public actor OpenAIResponsesSocket: OperatorModel {
 
     private func open() throws -> Connection {
         if let connection {
-            if connection.isUsable(maximumAge: Self.maximumAge) { return connection }
+            if connection.isUsable(maximumAge: maximumAge) { return connection }
             // Left to finish what it is doing; nothing new goes to it.
             self.connection = nil
             warm = nil

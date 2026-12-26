@@ -32,8 +32,32 @@ public struct DesktopWindows: Sendable {
     /// The ordinary window a click at `point` would reach. Menus, the Dock and other
     /// overlays sit on higher layers and are looked through.
     public func window(at point: CGPoint) -> Window? {
-        guard let entry = onScreen().first(where: { $0.layer == 0 && $0.bounds.contains(point) }) else { return nil }
+        onScreen().first { $0.layer == 0 && $0.bounds.contains(point) }.map(window)
+    }
+
+    /// Everything a click at `point` might land on: the ordinary window there and
+    /// whatever floats above it, such as another app's panel. What covers a whole display
+    /// is a tint or a frame, and lets clicks through.
+    public func covering(_ point: CGPoint) -> [Window] {
+        let displays = Self.displays().map(CGDisplayBounds)
+        var found: [Window] = []
+        for entry in onScreen() where entry.bounds.contains(point) {
+            if entry.layer == 0 { return found + [window(entry)] }
+            if !displays.contains(where: entry.bounds.contains) { found.append(window(entry)) }
+        }
+        return found
+    }
+
+    /// An app by its process, with the window it has in front.
+    public func window(ofProcess pid: pid_t) -> Window? {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
         return Window(
+            appName: app.localizedName ?? "?", bundleID: app.bundleIdentifier,
+            title: onScreen().first { $0.pid == pid }?.title ?? "", processID: pid)
+    }
+
+    private func window(_ entry: Entry) -> Window {
+        Window(
             appName: entry.owner, bundleID: NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier,
             title: entry.title, processID: entry.pid)
     }

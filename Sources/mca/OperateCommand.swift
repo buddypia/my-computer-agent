@@ -108,7 +108,7 @@ enum OperateCommand {
             let chunk = Int(rate / 50)
             let begin = ContinuousClock.now
             for (index, offset) in stride(from: 0, to: samples.count, by: chunk).enumerated() {
-                samples[offset..<min(offset + chunk, samples.count)].withUnsafeBufferPointer { ring.write($0) }
+                _ = samples[offset..<min(offset + chunk, samples.count)].withUnsafeBufferPointer { ring.write($0) }
                 try await Task.sleep(until: begin + .milliseconds(20 * (index + 1)))
             }
             try await Task.sleep(for: .seconds(1.5))
