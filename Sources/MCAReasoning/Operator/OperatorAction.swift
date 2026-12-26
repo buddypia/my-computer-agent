@@ -1,0 +1,195 @@
+import CoreGraphics
+import Foundation
+import MCACore
+import MCASensing
+
+/// One thing the operator can do, decoded from a tool call.
+///
+/// Points and rectangles are on the picture the model was shown; mapping them onto
+/// the desktop needs the ``ScreenView`` that picture came from.
+public enum OperatorAction: Sendable, Equatable {
+    case click(target: String, at: CGPoint, button: MouseButton, count: Int, effect: OperatorEffect)
+    case drag(target: String, from: CGPoint, to: CGPoint, effect: OperatorEffect)
+    case type(text: String, replacing: Bool, submitting: Bool, effect: OperatorEffect)
+    case press(keys: String, effect: OperatorEffect)
+    case scroll(at: CGPoint, dx: Double, dy: Double)
+    case openApp(String)
+    case openURL(String)
+    case zoom(CGRect)
+    case look(display: Int)
+    case wait(seconds: Double)
+    case pointOut([Mark])
+    case search(String)
+
+    public struct Mark: Sendable, Equatable {
+        public var rect: CGRect
+        public var label: String
+
+        public init(rect: CGRect, label: String) {
+            self.rect = rect
+            self.label = label
+        }
+    }
+
+    public struct Malformed: Error, Equatable, CustomStringConvertible {
+        public var description: String
+    }
+
+    /// Whether the action changes the desktop, and so has to wait its turn and be
+    /// followed by a look at the result.
+    var isInput: Bool {
+        switch self {
+        case .click, .drag, .type, .press, .scroll, .openApp, .openURL: true
+        case .zoom, .look, .wait, .pointOut, .search: false
+        }
+    }
+
+    // MARK: - Decoding
+
+    public init(_ call: ToolCall) throws {
+        guard let object = try? JSONSerialization.jsonObject(with: call.arguments) as? [String: Any] else {
+            throw Malformed(description: "The arguments of \(call.name) are not a JSON object.")
+        }
+        let read = Arguments(tool: call.name, values: object)
+        switch call.name {
+        case "click":
+            self = .click(
+                target: read.optionalText("target") ?? "", at: try read.point("x", "y"),
+                button: read.optionalText("button") == "right" ? .right : .left,
+                count: min(max(Int(read.optionalNumber("count") ?? 1), 1), 3), effect: read.effect)
+        case "drag":
+            self = .drag(
+                target: read.optionalText("target") ?? "", from: try read.point("from_x", "from_y"),
+                to: try read.point("to_x", "to_y"), effect: read.effect)
+        case "type_text":
+            self = .type(
+                text: try read.text("text"), replacing: read.flag("replace"),
+                submitting: read.flag("submit"), effect: read.effect)
+        case "press_keys":
+            self = .press(keys: try read.text("keys"), effect: read.effect)
+        case "scroll":
+            self = .scroll(at: try read.point("x", "y"), dx: read.optionalNumber("dx") ?? 0, dy: read.optionalNumber("dy") ?? 0)
+        case "open_app": self = .openApp(try read.text("name"))
+        case "open_url": self = .openURL(try read.text("url"))
+        case "zoom": self = .zoom(try read.rect())
+        case "look_at_display": self = .look(display: Int(try read.number("number")))
+        case "wait": self = .wait(seconds: min(max(try read.number("seconds"), 0.2), 10))
+        case "point_out":
+            let marks = (object["marks"] as? [[String: Any]] ?? []).map { Arguments(tool: call.name, values: $0) }
+            guard !marks.isEmpty else { throw Malformed(description: "point_out needs at least one mark.") }
+            self = .pointOut(try marks.prefix(8).map { Mark(rect: try $0.rect(), label: $0.optionalText("label") ?? "") })
+        case "search_web": self = .search(try read.text("query"))
+        default: throw Malformed(description: "There is no tool named \(call.name).")
+        }
+    }
+
+    /// Reads arguments leniently about numbers written as strings, which every
+    /// provider produces now and then, and strictly about missing ones.
+    private struct Arguments {
+        let tool: String
+        let values: [String: Any]
+
+        func optionalNumber(_ key: String) -> Double? {
+            let number = (values[key] as? NSNumber)?.doubleValue ?? (values[key] as? String).flatMap(Double.init)
+            return number.flatMap { $0.isFinite ? $0 : nil }
+        }
+        func number(_ key: String) throws -> Double {
+            guard let number = optionalNumber(key) else { throw Malformed(description: "\(tool) needs a number for \(key).") }
+            return number
+        }
+        func optionalText(_ key: String) -> String? { values[key] as? String }
+        func text(_ key: String) throws -> String {
+            guard let text = optionalText(key), !text.isEmpty else { throw Malformed(description: "\(tool) needs text for \(key).") }
+            return text
+        }
+        func flag(_ key: String) -> Bool { (values[key] as? NSNumber)?.boolValue ?? false }
+        func point(_ x: String, _ y: String) throws -> CGPoint { CGPoint(x: try number(x), y: try number(y)) }
+        func rect() throws -> CGRect {
+            CGRect(x: try number("x"), y: try number("y"), width: max(try number("width"), 1), height: max(try number("height"), 1))
+        }
+        /// An effect the model made up is treated as the cautious one.
+        var effect: OperatorEffect {
+            guard let name = optionalText("effect") else { return .none }
+            return OperatorEffect(rawValue: name) ?? .send
+        }
+    }
+
+    // MARK: - Tools
+
+    /// - Parameters:
+    ///   - picture: size of the picture the coordinates refer to, spelled out because
+    ///     models are markedly more accurate when told it.
+    ///   - displays: how many displays there are. The tool for switching between them
+    ///     exists only when there is something to switch to.
+    public static func tools(coordinates: OperatorCoordinateSpace, picture: CGSize, displays: Int) -> [ToolDefinition] {
+        let where_ = switch coordinates {
+        case .pixels: "x and y are pixels of the latest screenshot (\(Int(picture.width))x\(Int(picture.height)))"
+        case .normalized1000: "x and y are positions on the latest screenshot from 0 to 1000 (left to right, top to bottom)"
+        }
+        let effects = """
+            What this input does by itself. none: nothing that matters outside this screen, or easily undone \
+            (opening, selecting, writing a draft). send: sends, posts, publishes, submits or shares. delete: deletes \
+            or overwrites. pay: buys or pays. permission: grants access or accepts terms. install: installs. run: runs a command.
+            """
+        let effect: [String: Any] = ["type": "string", "enum": OperatorEffect.allCases.map(\.rawValue), "description": effects]
+        let shortEffect: [String: Any] = ["type": "string", "enum": OperatorEffect.allCases.map(\.rawValue), "description": "As for click."]
+        let integer: [String: Any] = ["type": "integer"]
+        let string: [String: Any] = ["type": "string"]
+        func described(_ type: String, _ text: String) -> [String: Any] { ["type": type, "description": text] }
+
+        var tools = [
+            tool("click", "Click one point. \(where_); give the center of the target.", [
+                "target": described("string", "The visible name of what is clicked."),
+                "x": integer, "y": integer,
+                "button": ["type": "string", "enum": ["left", "right"]],
+                "count": described("integer", "1, or 2 for a double click, or 3 to select a line."),
+                "effect": effect,
+            ]),
+            tool("type_text", "Enter text into the field that has the keyboard; click the field first if none does. Line breaks stay line breaks.", [
+                "text": string,
+                "replace": described("boolean", "true replaces everything in the field, false adds at the insertion point."),
+                "submit": described("boolean", "Press Return afterwards."),
+                "effect": shortEffect,
+            ]),
+            tool("press_keys", "Press a key or a shortcut, such as \"return\", \"tab\", \"escape\", \"cmd+a\" or \"cmd+shift+t\".", [
+                "keys": string, "effect": shortEffect,
+            ]),
+            tool("scroll", "Scroll at a point. dy is in screenshot pixels: positive scrolls down, negative up. dx: positive scrolls right.", [
+                "x": integer, "y": integer, "dx": integer, "dy": integer,
+            ]),
+            tool("drag", "Press at one point, move, and release at another.", [
+                "target": described("string", "What is dragged."),
+                "from_x": integer, "from_y": integer, "to_x": integer, "to_y": integer, "effect": shortEffect,
+            ]),
+            tool("open_app", "Open an app, or bring it to the front, by its name.", ["name": string]),
+            tool("open_url", "Open a web address in the default browser.", ["url": string]),
+            tool("zoom", "Look closely at part of the screenshot, when text is too small to read. Until the next screenshot, points refer to this closer picture.", [
+                "x": integer, "y": integer, "width": integer, "height": integer,
+            ]),
+            tool("wait", "Wait for something that is loading, then look again.", ["seconds": described("number", "0.5 to 10")]),
+            tool("point_out", "Draw labelled boxes on the user's screen to show them something. Use it when they ask where something is or how to do it themselves.", [
+                "marks": ["type": "array", "items": object([
+                    "x": integer, "y": integer, "width": integer, "height": integer,
+                    "label": described("string", "A few words in the user's language."),
+                ])],
+            ]),
+            tool("search_web", "Look something up on the web: a term, a product, a person, anything recent or anything you are not sure about.", [
+                "query": string,
+            ]),
+        ]
+        if displays > 1 {
+            tools.append(tool("look_at_display", "Look at another display. There are \(displays), numbered from the left.", ["number": integer]))
+        }
+        return tools
+    }
+
+    private static func object(_ properties: [String: Any]) -> [String: Any] {
+        ["type": "object", "properties": properties, "required": properties.keys.sorted(), "additionalProperties": false]
+    }
+
+    private static func tool(_ name: String, _ description: String, _ properties: [String: Any]) -> ToolDefinition {
+        // Sorted, so that the same tools are the same bytes and the provider's prompt cache holds.
+        let schema = try? JSONSerialization.data(withJSONObject: object(properties), options: [.sortedKeys])
+        return ToolDefinition(name: name, description: description, parameters: schema ?? Data("{}".utf8))
+    }
+}
