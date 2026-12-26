@@ -37,7 +37,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private let log = Logger(subsystem: "com.buddypia.mca", category: "Microphone")
     private let engine = AVAudioEngine()
 
-    public let ringBuffer = AudioRingBuffer(capacity: 48_000 * 4)
+    /// Long enough for what is said while a speech model is still being loaded.
+    public let ringBuffer = AudioRingBuffer(capacity: 48_000 * 12)
     public private(set) var sampleRate: Double = 48_000
     /// True when hardware AEC is actually engaged. If this is false the tap and
     /// mic channels will cross-contaminate and the caller should say so.
@@ -78,6 +79,10 @@ public final class MicrophoneCapture: @unchecked Sendable {
         do {
             try input.setVoiceProcessingEnabled(true)
             echoCancellationActive = true
+            // By default everything else on the Mac is turned down for as long as the
+            // microphone is open, including the meeting the user is listening to.
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(
+                enableAdvancedDucking: false, duckingLevel: .min)
         } catch {
             // Degrade rather than fail: mono transcription without AEC is still
             // useful, but the caller must surface it.
@@ -90,7 +95,9 @@ public final class MicrophoneCapture: @unchecked Sendable {
         sampleRate = format.sampleRate
 
         let ring = ringBuffer
-        let channels = Int(format.channelCount)
+        // With voice processing the first channel is the cleaned voice and the others are
+        // the raw microphones; averaging them would put the echo back in.
+        let channels = echoCancellationActive ? 1 : Int(format.channelCount)
 
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             guard let channelData = buffer.floatChannelData else { return }

@@ -406,7 +406,7 @@ public final class AgentCursorOverlay {
 
 /// A borderless panel that never takes key focus away from the app the agent
 /// is operating, never shows in screenshots and follows the user across Spaces.
-private final class OverlayPanel: NSPanel {
+class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -424,13 +424,13 @@ private final class OverlayPanel: NSPanel {
 
 /// A click on a panel that is not key goes straight to the button instead of
 /// being spent on focusing the window.
-private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 // MARK: - Views
 
-private enum AgentCursorStyle {
+enum AgentCursorStyle {
     static let gradient = LinearGradient(
         colors: [Color(red: 0.36, green: 0.42, blue: 1.0), Color(red: 0.66, green: 0.33, blue: 0.97),
                  Color(red: 0.96, green: 0.38, blue: 0.62)],

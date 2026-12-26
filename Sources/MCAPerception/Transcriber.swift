@@ -14,7 +14,14 @@ public protocol Transcribing: Actor {
     var results: AsyncStream<TranscriptChunk> { get }
     func start() async throws
     func append(samples: [Float], sampleRate: Double) async
+    /// Settles the words heard so far without waiting for the engine to decide that the
+    /// sentence is over. Returns once they are settled.
+    func flush() async
     func finish() async
+}
+
+public extension Transcribing {
+    func flush() async {}
 }
 
 public struct TranscriptChunk: Sendable, Equatable {
@@ -59,6 +66,8 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
 
     private let log = Logger(subsystem: "com.buddypia.mca", category: "Transcriber")
     private let locale: Locale
+    /// Told how far the one-time download of the language has come, 0...1.
+    private let onDownload: (@Sendable (Double) -> Void)?
 
     private var analyzer: SpeechAnalyzer?
     private var transcriber: SpeechTranscriber?
@@ -73,8 +82,9 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
 
     public nonisolated var results: AsyncStream<TranscriptChunk> { stream }
 
-    public init(locale: Locale = Locale.current) {
+    public init(locale: Locale = Locale.current, onDownload: (@Sendable (Double) -> Void)? = nil) {
         self.locale = locale
+        self.onDownload = onDownload
         (stream, continuation) = AsyncStream<TranscriptChunk>.makeStream()
     }
 
@@ -97,6 +107,13 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
                 if let request = try await AssetInventory.assetInstallationRequest(
                     supporting: [transcriber]) {
                     log.info("Downloading speech model for \(supported.identifier, privacy: .public)")
+                    let reporting = Task { [onDownload, progress = request.progress] in
+                        while !Task.isCancelled {
+                            onDownload?(progress.fractionCompleted)
+                            try? await Task.sleep(for: .milliseconds(300))
+                        }
+                    }
+                    defer { reporting.cancel() }
                     try await request.downloadAndInstall()
                 }
             } catch {
@@ -231,6 +248,10 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
         return await AssetInventory.status(forModules: [transcriber]) == .installed
             ? .installed
             : .downloadable
+    }
+
+    public func flush() async {
+        try? await analyzer?.finalize(through: nil)
     }
 
     public func finish() async {

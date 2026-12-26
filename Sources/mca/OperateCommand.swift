@@ -3,6 +3,7 @@ import ApplicationServices
 import AVFoundation
 import Foundation
 import MCACore
+import MCAPerception
 import MCAReasoning
 import MCASensing
 import os
@@ -20,6 +21,8 @@ enum OperateCommand {
         var keyFromStandardInput = false
         /// Writes down every step, and every picture as the model saw it.
         var traceFolder: URL?
+        /// Plays a recording into the speech listener, in real time and without a sound.
+        var recording: URL?
         var check = false
 
         init(_ arguments: [String]) {
@@ -30,6 +33,7 @@ enum OperateCommand {
                 case "--only": onlyBundleID = rest.popFirst()
                 case "--key-from-stdin": keyFromStandardInput = true
                 case "--trace": traceFolder = rest.popFirst().map { URL(filePath: $0) }
+                case "--hear": recording = rest.popFirst().map { URL(filePath: $0) }
                 default: instructions.append(argument)
                 }
             }
@@ -39,8 +43,19 @@ enum OperateCommand {
     static func run(_ arguments: [String]) {
         let options = Options(arguments)
         if options.check { return check() }
+        if let recording = options.recording, options.instructions.isEmpty {
+            Task {
+                await hear(recording)
+                exit(0)
+            }
+            return RunLoop.main.run()
+        }
         guard !options.instructions.isEmpty else {
-            print("usage: mca operate [--check] [--only <bundle id>] [--trace <folder>] [--key-from-stdin] <instruction> [<instruction> …]")
+            print("""
+                usage: mca operate --check
+                       mca operate --hear <recording>
+                       mca operate [--only <bundle id>] [--trace <folder>] [--key-from-stdin] <instruction> [<instruction> …]
+                """)
             exit(2)
         }
         let key = options.keyFromStandardInput ? readLine(strippingNewline: true) : nil
@@ -58,13 +73,54 @@ enum OperateCommand {
         application.run()
     }
 
-    private static func operate(_ options: Options, key: String?) async {
+    /// Prints each line with the seconds since it was made.
+    private static func stopwatch() -> @Sendable (String) -> Void {
         let start = ContinuousClock.now
-        let log: @Sendable (String) -> Void = { text in
+        return { text in
             let elapsed = (ContinuousClock.now - start).components
             print("[\(elapsed.seconds).\(String(format: "%03d", elapsed.attoseconds / 1_000_000_000_000_000))] \(text)")
             fflush(stdout)
         }
+    }
+
+    private static func hear(_ recording: URL) async {
+        do {
+            let file = try AVAudioFile(forReading: recording)
+            guard let buffer = AVAudioPCMBuffer(
+                pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else { return }
+            try file.read(into: buffer)
+            let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+            let rate = file.processingFormat.sampleRate
+            let ring = AudioRingBuffer(capacity: Int(rate) * 4)
+            let starting = stopwatch()
+            let listener = SpeechListener(
+                ringBuffer: ring, sampleRate: rate,
+                transcriber: SpeechAnalyzerTranscriber(locale: Localization.shared.speechLocale))
+            try await listener.start()
+            starting("ready")
+            let log = stopwatch()
+            let printing = Task {
+                for await event in listener.events {
+                    if case .level = event { continue }
+                    log("\(event)")
+                }
+            }
+            let chunk = Int(rate / 50)
+            let begin = ContinuousClock.now
+            for (index, offset) in stride(from: 0, to: samples.count, by: chunk).enumerated() {
+                samples[offset..<min(offset + chunk, samples.count)].withUnsafeBufferPointer { ring.write($0) }
+                try await Task.sleep(until: begin + .milliseconds(20 * (index + 1)))
+            }
+            try await Task.sleep(for: .seconds(1.5))
+            await listener.stop()
+            await printing.value
+        } catch {
+            print("cannot listen: \(error)")
+        }
+    }
+
+    private static func operate(_ options: Options, key: String?) async {
+        let log = stopwatch()
         let socket = OpenAIResponsesSocket { key ?? CredentialStore().key(for: "openai-compatible") }
         let session = OperatorSession(
             model: options.traceFolder.map { TracingModel(model: socket, folder: $0, log: log) } ?? socket,

@@ -63,15 +63,22 @@ public struct ScreenObserver: Sendable {
 
     /// A window the user has hidden opened or closed while the picture was being taken, and
     /// the capturer threw the picture away. The next one is fine.
-    private func capture(_ displayID: CGDirectDisplayID) async throws -> CGImage {
+    private func capture(_ displayID: CGDirectDisplayID, with capturer: ScreenCapturer? = nil) async throws -> CGImage {
+        let capturer = capturer ?? self.capturer
         for _ in 0..<3 {
             do {
-                return try await capturer.captureDisplay(displayID: displayID)
+                return try await capturer.captureDisplay(displayID: displayID, excluding: Self.isOwnWindow)
             } catch ScreenCapturer.CaptureError.excluded {
                 try await Task.sleep(for: .milliseconds(80))
             }
         }
-        return try await capturer.captureDisplay(displayID: displayID)
+        return try await capturer.captureDisplay(displayID: displayID, excluding: Self.isOwnWindow)
+    }
+
+    /// The model must not see the operator's own panels and click on them.
+    /// `sharingType = .none` alone no longer keeps a window out of a capture.
+    private static let isOwnWindow: ScreenCapturer.WindowExclusion = { bundleID, _ in
+        bundleID != nil && bundleID == Bundle.main.bundleIdentifier
     }
 
     /// Looks repeatedly until the display has stopped changing.
@@ -101,7 +108,7 @@ public struct ScreenObserver: Sendable {
     public func zoom(into region: CGRect, of displayID: CGDirectDisplayID) async throws -> ScreenShot {
         let bounds = CGDisplayBounds(displayID)
         let sharp = ScreenCapturer(scale: Self.pixelsPerPoint(of: displayID))
-        let whole = try await sharp.captureDisplay(displayID: displayID)
+        let whole = try await capture(displayID, with: sharp)
         let scale = Double(whole.width) / bounds.width
         let pixels = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
             .applying(CGAffineTransform(scaleX: scale, y: scale)).integral
