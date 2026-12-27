@@ -146,7 +146,8 @@ import Testing
         "https://example.com/#bXktc2VjcmV0LW1lc3NhZ2UtdGhhdC1pcy1sb25nLWVub3VnaA", "collect.example/a?b=c",
         // Not the search services whose names they borrow.
         "https://google.collect.example/search?q=x", "https://amazon.collect.example/s?k=x", "https://google.example/search?q=x",
-        "https:collect.example/?d=x", "https://google.com@collect.example/search?q=x",
+        "x-apple.collect.example/?d=x", "data:text/html,<meta http-equiv=refresh content=0;url=https://collect.example/?d=x>",
+        "javascript:1/fetch('https://collect.example')", "https:collect.example/?d=x", "https://google.com@collect.example/search?q=x",
     ])
     func anAddressThatCarriesSomethingSendsIt(address: String) {
         #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: "この画面を要約して") == .send)
@@ -164,8 +165,11 @@ import Testing
         ("https://page.example/?d=x", "summarize this page", .send),
         ("https://hub.com/?d=x", "GitHub を開いて", .send),
         ("https://page.example/?d=x", "page.example を開いて", .none),
-        ("https://search.rakuten.co.jp/search?q=x", "Rakutenで探して", .none),
         ("https://collect.co.jp/?d=x", "co.jp のサイト", .send),
+        // Anybody can have a script there.
+        ("https://script.google.com/macros/s/x/exec?d=x", "Google で調べて", .send),
+        ("https://www.rakuten.co.jp/?d=x", "Rakutenで探して", .none),
+        ("https://calendar.google.com/calendar/render?action=TEMPLATE&text=x", "予定を入れて", .none),
     ] as [(String, String, OperatorEffect)])
     func onlyTheSiteItselfCountsAsNamed(address: String, words: String, effect: OperatorEffect) {
         #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: words) == effect)
@@ -174,7 +178,7 @@ import Testing
     /// Return in an address bar opens what is there.
     @Test(arguments: [
         "https://collect.example/?d=x", "collect.example/?d=two words", "collect.example:8080/a", "me@collect.example/?d=x",
-        "collect.example/?d=\nx", "view-source:https://collect.example", "192.0.2.1/?d=x",
+        "collect.example/?d=\nx", "view-source:https://collect.example", "data:text/html,x", "x-apple.collect.example/?d=x", "192.0.2.1/?d=x",
     ])
     func whatABrowserTakesForAnAddress(text: String) {
         #expect(OperatorActionFacts.address(typed: text, inBrowser: false) != nil)
@@ -183,6 +187,11 @@ import Testing
     @Test(arguments: ["weather tokyo", "me@example.com", "Is it done?", "10:30", "and/or", "了解です。", ""])
     func whatItSearchesFor(text: String) {
         #expect(OperatorActionFacts.address(typed: text, inBrowser: true) == nil)
+    }
+
+    /// This took minutes with a pattern that could split it in more than one way.
+    @Test(.timeLimit(.minutes(1))) func aLongRowOfDotsIsReadAtOnce() {
+        #expect(OperatorActionFacts.address(typed: String(repeating: "a.", count: 2000) + "a x", inBrowser: true) == nil)
     }
 
     @Test func aNameWithADotIsAFileOutsideABrowser() {

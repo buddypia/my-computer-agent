@@ -30,7 +30,7 @@ import Testing
     }
 
     /// Return was judged by where the keyboard is before Tab moves it.
-    @Test(arguments: ["tab return", "cmd+a, tab, space", "cmd+v, return", "cmd+a nosuchkey", " "])
+    @Test(arguments: ["tab return", "cmd+a, tab, space", "cmd+v, return", "cmd+l e v return", "cmd+shift+v return", "cmd+a nosuchkey", " "])
     func aSequenceIsRefusedAsAWhole(keys: String) async {
         #expect(await isRefused(.press(keys: keys, effect: .none)))
     }

@@ -144,13 +144,9 @@ public struct MacDesktop: OperatorDesktop {
         case .type(let text, let replacing, let submitting, let effect):
             // A shell runs each line it is given, Return or not.
             let runs = OperatorActionFacts.isTerminal(keyboardOwner()?.bundleID) && text.contains(where: \.isNewline)
-            return facts(effect, pressing: submitting || runs ? ["return"] : []) { held in
-                // A click in an address bar selects what is in it.
-                let isReplaced = replacing || held.trimmingCharacters(in: .whitespacesAndNewlines) == probe.selectedText()
-                return isReplaced ? text : held + text
-            }
+            return facts(effect, pressing: submitting || runs ? ["return"] : [], typing: text, replacing: replacing)
         case .press(let keys, let effect):
-            return facts(effect, pressing: KeyChords.parse(keys)) { $0 }
+            return facts(effect, pressing: KeyChords.parse(keys))
         case .openURL(let address):
             return OperatorActionFacts(declared: .none, addresses: [address])
         default:
@@ -158,25 +154,31 @@ public struct MacDesktop: OperatorDesktop {
         }
     }
 
-    /// - Parameter entering: what the field holds when Return is pressed, from what it holds now.
     private func facts(
-        _ effect: OperatorEffect, pressing chords: [String], entering: (String) -> String
+        _ effect: OperatorEffect, pressing chords: [String], typing text: String = "", replacing: Bool = false
     ) -> OperatorActionFacts {
         let owner = keyboardOwner()
+        let isInBrowser = Self.isBrowser(owner?.bundleID)
         let presses = chords.contains("return") || chords.contains("space")
         let submits = chords.contains { $0.hasSuffix("return") } && !OperatorActionFacts.isTerminal(owner?.bundleID)
-        let field = presses || submits ? probe.focusedElement() : nil
-        let isInBrowser = Self.isBrowser(owner?.bundleID)
-        // An address bar has one line.
-        let held = field?.value ?? ""
-        let address = submits && !held.contains(where: \.isNewline)
-            ? OperatorActionFacts.address(typed: entering(held), inBrowser: isInBrowser) : nil
+        // In an address bar a click on what it suggests does the same as Return.
+        let opens = submits || (isInBrowser && !text.isEmpty)
+        let field = presses || opens ? probe.focusedElement() : nil
         return OperatorActionFacts(
             declared: effect, buttons: presses ? probe.buttonsForReturn() : [], chords: chords,
             isWebComposer: presses && field?.role == "AXTextArea" && isInBrowser,
             text: submits ? field?.value.map { String($0.suffix(2000)) } : nil,
-            addresses: [address].compactMap { $0 })
+            addresses: opens ? [address(in: field?.value ?? "", typing: text, replacing: replacing, inBrowser: isInBrowser)].compactMap { $0 } : [])
             .aimed(at: owner)
+    }
+
+    /// The address that a field holds once `text` has been typed, unless it is a field of a page.
+    private func address(in held: String, typing text: String, replacing: Bool, inBrowser: Bool) -> String? {
+        // An address bar has one line.
+        guard !held.contains(where: \.isNewline), !probe.isKeyboardInPage() else { return nil }
+        // A click in it selects all there is.
+        let isReplaced = replacing || held.trimmingCharacters(in: .whitespacesAndNewlines) == probe.selectedText()
+        return OperatorActionFacts.address(typed: isReplaced && !text.isEmpty ? text : held + text, inBrowser: inBrowser)
     }
 
     /// Usually the app in front. A floating panel, such as a terminal that drops down, takes the
@@ -299,9 +301,9 @@ public struct MacDesktop: OperatorDesktop {
             throw OperatorInputRefused("There is no key named “\(chord)”.")
         }
         // What Return would do was judged by where the keyboard is now and what is in the field.
-        if let change = chords.firstIndex(where: { $0.hasSuffix("tab") || $0 == "cmd+v" }),
-           chords[change...].contains(where: { $0.hasSuffix("return") || $0.hasSuffix("space") }) {
-            throw OperatorInputRefused("Press \(chords[change]) by itself and look at the result before pressing return or space.")
+        if let last = chords.lastIndex(where: { ["return", "space"].contains(Self.key(of: $0)) }),
+           let change = chords[..<last].first(where: { !Self.harmlessBeforeReturn.contains(Self.key(of: $0)) }) {
+            throw OperatorInputRefused("Press \(change) by itself and look at the result before pressing return or space.")
         }
         if chords.contains("cmd+v") { await paster.returnClipboard() }
         for (index, chord) in chords.enumerated() {
@@ -310,6 +312,13 @@ public struct MacDesktop: OperatorDesktop {
         }
         return "Pressed \(chords.joined(separator: ", "))."
     }
+
+    /// Keys that leave the keyboard where it is, and the text as it is.
+    private static let harmlessBeforeReturn: Set<String> = [
+        "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "escape", "return",
+    ]
+
+    private static func key(of chord: String) -> String { chord.split(separator: "+").last.map(String.init) ?? chord }
 
     private func type(_ text: String, replacing: Bool, submitting: Bool) async throws -> String {
         try allowKeyboard()

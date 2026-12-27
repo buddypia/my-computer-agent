@@ -117,10 +117,19 @@ public struct AccessibilityProbe: Sendable {
 
     /// Whether what is at a point belongs to a dialog, a sheet or an alert of a page.
     public func isInDialog(at point: CGPoint) -> Bool {
-        var current = innermost(at: point)
-        for _ in 0..<40 {
+        isInside(innermost(at: point)) { element, role in
+            role == kAXSheetRole as String || copyString(element, kAXSubroleAttribute).map(Self.dialogs.contains) == true
+        }
+    }
+
+    /// Whether the keyboard is in a web page, and not in the address bar above it.
+    public func isKeyboardInPage() -> Bool { isInside(focused()) { _, role in role == "AXWebArea" } }
+
+    private func isInside(_ element: AXUIElement?, _ matches: (AXUIElement, String) -> Bool) -> Bool {
+        var current = element
+        for _ in 0..<60 {
             guard let element = current, let role = copyString(element, kAXRoleAttribute) else { return false }
-            if role == kAXSheetRole as String || copyString(element, kAXSubroleAttribute).map(Self.dialogs.contains) == true { return true }
+            if matches(element, role) { return true }
             if role == kAXWindowRole as String { return false }
             current = copyElement(element, kAXParentAttribute)
         }
