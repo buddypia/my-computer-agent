@@ -88,6 +88,9 @@ struct WireFormatTests {
         let result = try #require(
             allParts.compactMap { $0["functionResponse"] as? [String: Any] }.first)
         #expect(result["name"] as? String == "search_context")
+        // Google asks for the call's id in its result.
+        #expect(call["id"] as? String == "call_1")
+        #expect(result["id"] as? String == "call_1")
 
         let tools = try #require(body["tools"] as? [[String: Any]])
         #expect(tools.first?["functionDeclarations"] != nil)
@@ -229,7 +232,7 @@ struct WireFormatTests {
 
     /// Helium takes "minimal". The other Gemini 4 models answer it with HTTP 400.
     @Test("Gemini gets minimal only where it is taken, and low elsewhere", arguments: [
-        ("gemini-helium", "minimal"), ("gemini-3.5-flash-lite", "minimal"), ("gemini-4-hydrogen", "low"), ("gemini-4-neon", "low"),
+        ("gemini-helium", "minimal"), ("gemini-3.5-flash-lite", "minimal"), ("gemini-3.1-flash-lite", "minimal"), ("gemini-3.8-flash", "low"), ("gemini-4-hydrogen", "low"), ("gemini-4-neon", "low"),
     ])
     func geminiMinimalThinkingLevel(model: String, level: String) throws {
         let body = GeminiExecutor(model: model, apiKey: "k")

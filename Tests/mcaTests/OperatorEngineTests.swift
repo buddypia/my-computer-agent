@@ -48,7 +48,15 @@ struct OperatorEngineTests {
         #expect(engine?.model is OpenAIResponsesSocket)
     }
 
+    /// Its client speaks to Gemini 3 and later. The model still operates, the general way.
+    @Test func anOldGeminiGoesTheGeneralWay() {
+        let engine = engine(keys: ["gemini"], vision: [ModelRef(provider: "gemini", model: "gemini-2.5-flash-lite")])
+        #expect(engine?.model is RoutedOperatorModel)
+        #expect(engine?.provider == "Google Gemini")
+    }
+
     @Test func aKeyForTheCommandLineSaysWhoseItIs() {
+        #expect(OperatorEngine.forCommand(key: "sk-ant-test") == nil)
         #expect(OperatorEngine.forCommand(key: "sk-test")?.model is OpenAIResponsesSocket)
         #expect(OperatorEngine.forCommand(key: "AIzaTest")?.model is GeminiOperatorModel)
     }

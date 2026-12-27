@@ -74,7 +74,7 @@ public struct GeminiExecutor: LanguageModelExecuting {
         for try await payload in try await HTTPStreaming.sseLines(for: urlRequest) {
             guard let json = parseJSONObject(payload) else { continue }
 
-            for event in Self.events(in: json) {
+            for event in try Self.events(in: json) {
                 switch event {
                 case .usage(let latest): usage = latest
                 case .finished(let reason): finish = reason
@@ -104,7 +104,12 @@ public struct GeminiExecutor: LanguageModelExecuting {
     }
 
     /// What one chunk of a streamed answer says. `usage` counts the answer so far.
-    static func events(in chunk: [String: Any]) -> [GenerationEvent] {
+    static func events(in chunk: [String: Any]) throws -> [GenerationEvent] {
+        // Once the stream has begun, the status can only come inside it.
+        if let error = chunk.object("error") {
+            let body = (try? JSONSerialization.data(withJSONObject: chunk)) ?? Data()
+            throw LanguageModelError.http(status: error.int("code") ?? 500, body: String(decoding: body, as: UTF8.self))
+        }
         var events: [GenerationEvent] = []
         if let metadata = chunk.object("usageMetadata") {
             events.append(.usage(TokenUsage(
@@ -121,11 +126,11 @@ public struct GeminiExecutor: LanguageModelExecuting {
 
         if let reason = candidate.string("finishReason") {
             let finish: FinishReason = switch reason {
+            case "STOP": .stop
             case "MAX_TOKENS": .length
             case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION": .contentFilter
-            // The model tried to call a tool and what it wrote was not a call.
-            case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE": .error
-            default: .stop
+            // Mostly a call that is none: MALFORMED_FUNCTION_CALL, UNEXPECTED_TOOL_CALL.
+            default: .error
             }
             events.append(.finished(finish))
         }
@@ -208,7 +213,7 @@ public struct GeminiExecutor: LanguageModelExecuting {
                     let arguments = (try? JSONSerialization.jsonObject(with: call.arguments))
                         ?? [String: Any]()
                     var part: [String: Any] = [
-                        "functionCall": ["name": call.name, "args": arguments]
+                        "functionCall": ["id": call.id, "name": call.name, "args": arguments]
                     ]
                     // Required by Gemini 3 whenever the call is replayed. It is
                     // a sibling of `functionCall` within the part, not a field
@@ -229,6 +234,7 @@ public struct GeminiExecutor: LanguageModelExecuting {
             case .toolOutput(let output):
                 let response: [String: Any] = [
                     "functionResponse": [
+                        "id": output.callID,
                         "name": output.name,
                         "response": ["result": output.content],
                     ]
@@ -307,10 +313,12 @@ public struct GeminiExecutor: LanguageModelExecuting {
             }
             return ["thinkingBudget": budget]
         }
-        // `minimal`, next to no thinking, is taken by these two and answered with
+        // `minimal`, next to no thinking, is taken by these and answered with
         // HTTP 400 by the others, where `low` is the least there is.
         // https://aistudio.google.com/docs/thinking
-        let takesMinimal = ["gemini-helium", "gemini-3.5-flash-lite"].contains(where: lower.hasPrefix)
+        let takesMinimal = [
+            "gemini-helium", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview",
+        ].contains(where: lower.hasPrefix)
         return ["thinkingLevel": level == .minimal && !takesMinimal ? "low" : level.rawValue]
     }
 

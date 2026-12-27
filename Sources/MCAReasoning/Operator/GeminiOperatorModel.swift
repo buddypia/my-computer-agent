@@ -98,13 +98,14 @@ public struct GeminiOperatorModel: OperatorModel {
         var isLastTry = false
         while true {
             var hasAnswered = false
-            var finish = FinishReason.stop
+            // Nothing said about the end means the answer was cut off before it.
+            var finish: FinishReason?
             var usage: TokenUsage?
             do {
                 for try await line in try await lines(request) {
                     guard let chunk = parseJSONObject(line) else { continue }
                     onChunk(chunk)
-                    for event in GeminiExecutor.events(in: chunk) {
+                    for event in try GeminiExecutor.events(in: chunk) {
                         switch event {
                         case .text(let delta) where !delta.isEmpty:
                             hasAnswered = true
@@ -120,12 +121,13 @@ public struct GeminiOperatorModel: OperatorModel {
                 }
                 try Task.checkCancellation()
                 if let usage { emit(.usage(usage)) }
-                switch finish {
-                case .contentFilter: throw OperatorFailure.other("Gemini declined to answer this.")
-                case .error where isLastTry || hasAnswered: throw OperatorFailure.other("Gemini gave an answer that cannot be used.")
-                case .error: Self.log.warning("Retrying after an unusable answer")
-                default: return
+                if finish == .contentFilter { throw OperatorFailure.other("Gemini declined to answer this.") }
+                // An empty answer would pass for "done".
+                if finish == .stop, hasAnswered { return }
+                guard !isLastTry, !hasAnswered else {
+                    throw OperatorFailure.other(hasAnswered ? "Gemini's answer broke off." : "Gemini gave an answer that cannot be used.")
                 }
+                Self.log.warning("Retrying after an unusable answer: \(finish?.rawValue ?? "no end", privacy: .public)")
             } catch let error as LanguageModelError {
                 try Task.checkCancellation()
                 // Once part of an answer is out, a second one would contradict it.

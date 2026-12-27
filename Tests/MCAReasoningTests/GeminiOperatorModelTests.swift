@@ -10,7 +10,7 @@ private final class FakeGemini: Sendable {
     enum Reply: Sendable {
         case chunks([String])
         case refusal(Int, String = "")
-        case dropped(after: [String])
+        case broken(after: [String], LanguageModelError)
     }
 
     private let state: OSAllocatedUnfairLock<(replies: [Reply], bodies: [Data], keys: [String?])>
@@ -29,14 +29,14 @@ private final class FakeGemini: Sendable {
                 state.keys.append(request.value(forHTTPHeaderField: "x-goog-api-key"))
                 return state.replies.isEmpty ? Reply.chunks([]) : state.replies.removeFirst()
             }
-            let (chunks, isDropped): ([String], Bool) = switch reply {
-            case .chunks(let chunks): (chunks, false)
-            case .dropped(let chunks): (chunks, true)
+            let (chunks, error): ([String], LanguageModelError?) = switch reply {
+            case .chunks(let chunks): (chunks, nil)
+            case .broken(let chunks, let error): (chunks, error)
             case .refusal(let status, let body): throw LanguageModelError.http(status: status, body: body)
             }
             return AsyncThrowingStream { continuation in
                 chunks.forEach { continuation.yield($0) }
-                continuation.finish(throwing: isDropped ? LanguageModelError.transport("lost") : nil)
+                continuation.finish(throwing: error)
             }
         })
     }
@@ -178,21 +178,40 @@ struct GeminiOperatorModelTests {
 
     /// The beginning of an answer that is already on the screen cannot be taken back.
     @Test func doesNotStartOverOnceItHasSpoken() async throws {
-        let gemini = FakeGemini(.dropped(after: [text("One")]), .chunks([text("Two")]))
-        var heard: [OperatorModelEvent] = []
-        await #expect(throws: OperatorFailure.offline("lost")) {
-            for try await event in gemini.model().respond(to: request()) { heard.append(event) }
+        // Each of these but the first would be tried again, had nothing been said.
+        for reply: FakeGemini.Reply in [
+            .broken(after: [text("One")], .transport("lost")),
+            .broken(after: [text("One")], .http(status: 503, body: "")),
+            .chunks([text("One"), #"{"error":{"code":503,"message":"Overloaded."}}"#]),
+            .chunks([text("One"), finished("MALFORMED_FUNCTION_CALL")]),
+            .chunks([text("One")]),
+        ] {
+            let gemini = FakeGemini(reply, .chunks([text("Two", finish: "STOP")]))
+            var heard: [OperatorModelEvent] = []
+            await #expect(throws: OperatorFailure.self) {
+                for try await event in gemini.model().respond(to: request()) { heard.append(event) }
+            }
+            #expect(heard == [.text("One")])
+            #expect(gemini.bodies.count == 1)
         }
-        #expect(heard == [.text("One")])
-        #expect(gemini.bodies.count == 1)
+    }
+
+    /// Half an answer must not pass for a whole one.
+    @Test(arguments: ["MAX_TOKENS", "OTHER", "TOO_MANY_TOOL_CALLS", "SOMETHING_NEW"])
+    func anAnswerThatWasCutOffIsAFailure(reason: String) async throws {
+        let gemini = FakeGemini(.chunks([text("One and", finish: reason)]))
+        await #expect(throws: OperatorFailure.other("Gemini's answer broke off.")) { try await answer(gemini.model(), request()) }
     }
 
     /// Otherwise the operator takes the silence for "done".
-    @Test func aBrokenCallIsNotAnEmptyAnswer() async throws {
-        let recovering = FakeGemini(.chunks([finished("MALFORMED_FUNCTION_CALL")]), .chunks([text("ok")]))
-        #expect(try await answer(recovering.model(), request()) == [.text("ok")])
-        let broken = FakeGemini(.chunks([finished("MALFORMED_FUNCTION_CALL")]), .chunks([finished("MALFORMED_FUNCTION_CALL")]))
-        await #expect(throws: OperatorFailure.self) { try await answer(broken.model(), request()) }
+    @Test func silenceIsNotAnAnswer() async throws {
+        for silence in [[finished("MALFORMED_FUNCTION_CALL")], [finished("STOP")], [], [#"{"error":{"code":503,"message":"Overloaded."}}"#]] {
+            let recovering = FakeGemini(.chunks(silence), .chunks([text("ok", finish: "STOP")]))
+            #expect(try await answer(recovering.model(), request()) == [.text("ok")])
+            let broken = FakeGemini(.chunks(silence), .chunks(silence), .chunks([text("late", finish: "STOP")]))
+            await #expect(throws: OperatorFailure.self) { try await answer(broken.model(), request()) }
+            #expect(broken.bodies.count == 2)
+        }
         for refused in [finished("SAFETY"), #"{"promptFeedback":{"blockReason":"SAFETY"}}"#] {
             let gemini = FakeGemini(.chunks([refused]))
             await #expect(throws: OperatorFailure.other("Gemini declined to answer this.")) { try await answer(gemini.model(), request()) }

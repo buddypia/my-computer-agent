@@ -20,7 +20,8 @@ struct OperatorEngine {
     static func available(from router: ModelRouter, credentials: CredentialStore = CredentialStore()) -> OperatorEngine? {
         for route in router.usableChain(for: .vision) {
             switch route.provider {
-            case "gemini": return gemini(route.model) { credentials.key(for: "gemini") }
+            // Gemini 2 takes no picture in the result of a call, which is where the client puts it.
+            case "gemini" where !route.model.hasPrefix("gemini-2"): return gemini(route.model) { credentials.key(for: "gemini") }
             case "openai-compatible": return openAI { credentials.key(for: "openai-compatible") }
             default: continue
             }
@@ -38,6 +39,8 @@ struct OperatorEngine {
             let configuration = (try? AgentConfiguration.load()) ?? AgentConfiguration()
             return available(from: ModelRouter(policy: configuration.routing, credentials: CredentialStore()))
         }
+        // Anthropic's begin like OpenAI's. No key may go to a company it is not from.
+        if key.hasPrefix("sk-ant-") { return nil }
         return key.hasPrefix("sk-") ? openAI { key } : gemini(RoutingPolicy.currentGeminiModel) { key }
     }
 

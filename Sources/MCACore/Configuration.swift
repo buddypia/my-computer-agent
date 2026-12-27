@@ -123,8 +123,8 @@ public struct RoutingPolicy: Codable, Sendable {
     public static let currentGeminiModel = "gemini-helium"
 
     /// Gemini IDs a saved config.json may still name: the previous app defaults
-    /// (`gemini-4-hydrogen`, `gemini-3.8-flash`) and models Google has shut down or
-    /// deprecated in favour of the current one.
+    /// (`gemini-4-hydrogen`, `gemini-3.8-flash`) and older models that Google has shut
+    /// down, no longer offers (`gemini-3.7-flash` is answered by 3.8) or advises to leave.
     /// `save()` writes the whole routing table, so a file saved under an older
     /// build pins every route to the old default; without this, changing the
     /// default in code never reaches an existing install.

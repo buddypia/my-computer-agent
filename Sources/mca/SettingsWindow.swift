@@ -151,9 +151,9 @@ final class SettingsModel {
         (
             "gemini", "Google Gemini",
             (
-                "Talk to It, the meeting assistant, chat, live conversation and advice about the screen all run on this.",
-                "「話しかけて操作」、会議アシスタント、チャット、リアルタイム会話、画面についての助言のすべてが使います。",
-                "‘말로 시키기’, 회의 도우미, 채팅, 실시간 대화, 화면에 대한 조언이 모두 사용합니다."
+                "Talk to It, the meeting assistant, chat, live conversation and advice about the screen all run on this. Use a key with billing turned on: on Google's free tier, what is sent, pictures of your screen included, may be used to improve its products.",
+                "「話しかけて操作」、会議アシスタント、チャット、リアルタイム会話、画面についての助言のすべてが使います。課金を有効にしたキーを使ってください。Google の無料枠では、画面の画像を含む送信内容が、製品の改善に使われることがあります。",
+                "‘말로 시키기’, 회의 도우미, 채팅, 실시간 대화, 화면에 대한 조언이 모두 사용합니다. 결제를 켠 키를 쓰세요. Google 무료 등급에서는 화면 이미지를 포함해 보낸 내용이 제품 개선에 쓰일 수 있습니다."
             )
         ),
         (
@@ -1195,23 +1195,18 @@ private struct ModelSettings: View {
                                 Talk to It, the meeting assistant, chat and live conversation all run on \
                                 this one key. With only an OpenAI key, live conversation and the advice \
                                 the app offers on its own do not work. \
-                                Use a key with billing turned on: on Google's free tier, what is sent, \
-                                pictures of your screen included, may be used to improve its products. \
                                 Keys are kept in your login keychain, not in a config file.
                                 """,
                                 """
                                 「話しかけて操作」、会議アシスタント、チャット、リアルタイム会話のすべてが、\
                                 このキー 1 つで使えます。OpenAI のキーだけの場合は、リアルタイム会話と、\
-                                アプリが自分から出す助言が使えません。課金を有効にしたキーを使ってください。Google の無料枠では、\
-                                画面の画像を含む送信内容が、製品の改善に使われることがあります。\
+                                アプリが自分から出す助言が使えません。\
                                 キーは設定ファイルではなくログインキーチェーンに保存されます。
                                 """,
                                 """
                                 ‘말로 시키기’, 회의 도우미, 채팅, 실시간 대화를 모두 이 키 하나로 쓸 수 있습니다. \
                                 OpenAI 키만 있으면 실시간 대화와 앱이 먼저 건네는 조언을 쓸 수 없습니다. \
-                                결제를 켠 키를 쓰세요. \
-                                Google 무료 등급에서는 화면 이미지를 포함해 보낸 내용이 제품 개선에 쓰일 \
-                                수 있습니다. 키는 설정 파일이 아니라 로그인 키체인에 저장됩니다.
+                                키는 설정 파일이 아니라 로그인 키체인에 저장됩니다.
                                 """))
                                 .font(.system(size: 11))
                                 .fixedSize(horizontal: false, vertical: true)
