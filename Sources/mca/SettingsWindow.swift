@@ -1491,6 +1491,7 @@ private struct ProviderRow: View {
             }
 
             Text(localized(provider.hint)).font(.system(size: 10)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             if case .environment(let variable) = source {
                 Text(environmentNote(variable))

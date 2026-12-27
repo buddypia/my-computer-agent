@@ -18,10 +18,12 @@ struct OperatorEngine {
     /// configuration says otherwise. One with a client made for this goes before one without.
     @MainActor
     static func available(from router: ModelRouter, credentials: CredentialStore = CredentialStore()) -> OperatorEngine? {
-        for route in router.usableChain(for: .vision) {
+        search: for route in router.usableChain(for: .vision) {
             switch route.provider {
             // Gemini 2 takes no picture in the result of a call, which is where the client puts it.
-            case "gemini" where !route.model.hasPrefix("gemini-2"): return gemini(route.model) { credentials.key(for: "gemini") }
+            // It goes the general way: the screen must not end up with a company further down.
+            case "gemini" where route.model.hasPrefix("gemini-2"): break search
+            case "gemini": return gemini(route.model) { credentials.key(for: "gemini") }
             case "openai-compatible": return openAI { credentials.key(for: "openai-compatible") }
             default: continue
             }

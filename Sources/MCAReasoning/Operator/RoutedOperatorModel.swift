@@ -3,8 +3,9 @@ import MCACore
 
 /// The operator on whichever vision model the user has a key for.
 ///
-/// For people with neither a Gemini nor an OpenAI key, which have clients of their own. It
-/// works the same way with less: no head start, no forced structured answers and no web search.
+/// For people with neither a Gemini nor an OpenAI key, which have clients of their own, and
+/// for models older than those clients. It works the same way with less: no head start, no
+/// forced structured answers and no web search.
 public struct RoutedOperatorModel: OperatorModel {
     private let reference: ModelRef
     private let executor: any LanguageModelExecuting

@@ -50,7 +50,10 @@ struct OperatorEngineTests {
 
     /// Its client speaks to Gemini 3 and later. The model still operates, the general way.
     @Test func anOldGeminiGoesTheGeneralWay() {
-        let engine = engine(keys: ["gemini"], vision: [ModelRef(provider: "gemini", model: "gemini-2.5-flash-lite")])
+        // Not to OpenAI, which is further down the route.
+        let engine = engine(keys: ["gemini", "openai-compatible"], vision: [
+            ModelRef(provider: "gemini", model: "gemini-2.5-flash-lite"), ModelRef(provider: "openai-compatible", model: "gpt-6-sol"),
+        ])
         #expect(engine?.model is RoutedOperatorModel)
         #expect(engine?.provider == "Google Gemini")
     }
