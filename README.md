@@ -33,7 +33,7 @@ equivalent in a browser or an Electron shell.
 
 | | |
 |---|---|
-| **Does it for you** | Press ⌃⌥V and say it: "reply that three o'clock is fine", "move this to Friday", "what does this error mean?" — or ⌥Space, and type it. It works in any app, usually makes its first move two to three seconds after your last word, and can be corrected or stopped at any moment. It asks before it sends, deletes, installs, allows or runs something. See [Talk to It](#talk-to-it). |
+| **Does it for you** | Press ⌃⌥V and say it: "reply that three o'clock is fine", "move this to Friday", "what does this error mean?" — or ⌥Space, and type it. It works in any app, usually makes its first move three to four seconds after your last word, and can be corrected or stopped at any moment. It asks before it sends, deletes, installs, allows or runs something. See [Talk to It](#talk-to-it). |
 | **Helps in meetings** | Press ⌃⌥M. It hears you through the microphone and the others through what your Mac plays, suggests what to answer when you are asked something, looks up technical terms, and leaves you with decisions and to-dos. No bot joins the call. See [Meeting assistant](#meeting-assistant). |
 | **Sees** | Reads the focused window's accessibility tree on OS events (focus change, window title change, typing pause). Falls back to on-device Vision OCR for canvas-drawn apps. Never polls at a frame rate. |
 | **Acts for other tools** | Autonomous native GUI control (clicks, typing, key combinations, AppleScript execution) using CoreGraphics event synthesis coupled with accessibility inspection (`AXUIElement`). UI grounding by Gemini Decision 2, or TypeSafe AI's Jev with only a TypeSafe key, and by local semantic matching without either. Safe execution available from the built-in Copilot, CLI (`mca act`), and external MCP clients. |
@@ -190,7 +190,7 @@ Mac — Zoom, Meet, Teams, a phone call on speaker — or, set to **In one room*
 with everybody around one microphone. Nothing joins the call.
 
 - **You could say** — when the others ask you something, words to answer with
-  appear within about a second and a half. It says only what the conversation
+  appear, usually in two to three seconds. It says only what the conversation
   supports; what it does not know, it suggests you check. Asked for your opinion,
   you also get how such a question is usually decided, marked as general advice.
   `⌃⌥R` or **What do I say?** asks for them at any time.
