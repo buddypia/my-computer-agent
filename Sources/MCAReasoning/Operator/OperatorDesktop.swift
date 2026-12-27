@@ -172,10 +172,10 @@ public struct MacDesktop: OperatorDesktop {
             .aimed(at: owner)
     }
 
-    /// The address that a field holds once `text` has been typed, unless it is a field of a page.
+    /// The address that a field holds once `text` has been typed, unless it is a field of a page or a dialog.
     private func address(in held: String, typing text: String, replacing: Bool, inBrowser: Bool) -> String? {
         // An address bar has one line.
-        guard !held.contains(where: \.isNewline), !probe.isKeyboardInPage() else { return nil }
+        guard !held.contains(where: \.isNewline), probe.isKeyboardOutsidePages() else { return nil }
         // A click in it selects all there is.
         let isReplaced = replacing || held.trimmingCharacters(in: .whitespacesAndNewlines) == probe.selectedText()
         return OperatorActionFacts.address(typed: isReplaced && !text.isEmpty ? text : held + text, inBrowser: inBrowser)

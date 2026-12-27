@@ -116,14 +116,20 @@ public struct AccessibilityProbe: Sendable {
     }
 
     /// Whether what is at a point belongs to a dialog, a sheet or an alert of a page.
-    public func isInDialog(at point: CGPoint) -> Bool {
-        isInside(innermost(at: point)) { element, role in
-            role == kAXSheetRole as String || copyString(element, kAXSubroleAttribute).map(Self.dialogs.contains) == true
+    public func isInDialog(at point: CGPoint) -> Bool { isInside(innermost(at: point), isDialog) }
+
+    /// Whether the keyboard is in something that opens addresses: not in a web page, nor in a dialog
+    /// that asks for the name of a file. The page of a new tab belongs to the browser.
+    public func isKeyboardOutsidePages() -> Bool {
+        !isInside(focused()) { element, role in
+            isDialog(element, role: role) || (role == "AXWebArea"
+                && (copy(element, kAXURLAttribute) as? URL)?.scheme.map(["http", "https", "file"].contains) == true)
         }
     }
 
-    /// Whether the keyboard is in a web page, and not in the address bar above it.
-    public func isKeyboardInPage() -> Bool { isInside(focused()) { _, role in role == "AXWebArea" } }
+    private func isDialog(_ element: AXUIElement, role: String) -> Bool {
+        role == kAXSheetRole as String || copyString(element, kAXSubroleAttribute).map(Self.dialogs.contains) == true
+    }
 
     private func isInside(_ element: AXUIElement?, _ matches: (AXUIElement, String) -> Bool) -> Bool {
         var current = element

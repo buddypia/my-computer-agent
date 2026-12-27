@@ -184,7 +184,7 @@ import Testing
         #expect(OperatorActionFacts.address(typed: text, inBrowser: false) != nil)
     }
 
-    @Test(arguments: ["weather tokyo", "me@example.com", "Is it done?", "10:30", "and/or", "了解です。", ""])
+    @Test(arguments: ["weather tokyo", "Data: 3 items", "me@example.com", "Is it done?", "10:30", "and/or", "了解です。", ""])
     func whatItSearchesFor(text: String) {
         #expect(OperatorActionFacts.address(typed: text, inBrowser: true) == nil)
     }

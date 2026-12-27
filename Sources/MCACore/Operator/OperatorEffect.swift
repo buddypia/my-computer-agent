@@ -225,7 +225,7 @@ public struct OperatorActionFacts: Sendable, Equatable {
     public static func address(typed text: String, inBrowser: Bool) -> String? {
         let line = text.split(whereSeparator: \.isNewline).joined().trimmingCharacters(in: .whitespaces)
         let host = #"([^\s/?#@:.]+\.)+[^\s/?#@:.]+\.?(:\d+)?"#
-        let forms = ["(https?|\(pageSchemes)):.*", "([^\\s/?#]*@)?\(host)[/?#].*"] + (inBrowser ? [host] : [])
+        let forms = ["(https?|\(pageSchemes)):\\S.*", "([^\\s/?#]*@)?\(host)[/?#].*"] + (inBrowser ? [host] : [])
         let isAddress = line.range(of: "^(\(forms.joined(separator: "|")))$", options: [.regularExpression, .caseInsensitive]) != nil
         return isAddress ? line : nil
     }
