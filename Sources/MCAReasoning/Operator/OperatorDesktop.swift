@@ -108,11 +108,12 @@ public struct MacDesktop: OperatorDesktop {
         if let front = windows.frontmost() { lines.append("Front app: \(Self.name(front)).") }
         if let pointer = try? synthesizer.cursorPosition(), let point = view.imagePoint(for: pointer, in: space) {
             let isHidden = windows.covering(pointer).contains(where: PrivacyFilter.isExcluded)
-            let over = isHidden ? nil : probe.element(at: pointer).map { Self.oneLine($0.summary) }
+            let over = isHidden ? nil : probe.element(at: pointer).map(Self.name)
             lines.append("Mouse pointer: (\(Int(point.x)), \(Int(point.y)))\(over.map { " on \($0)" } ?? "").")
         }
         if !keyboardOwners().contains(where: PrivacyFilter.isExcluded), let selection = probe.selectedText() {
-            let text = PrivacyFilter().redactSensitiveText(String(selection.prefix(1500)))
+            // Cut afterwards: half a key is not recognized as one.
+            let text = PrivacyFilter().redactSensitiveText(String(selection.prefix(6000))).prefix(1500)
                 .replacingOccurrences(of: "<<<", with: "‹‹‹").replacingOccurrences(of: ">>>", with: "›››")
             lines.append("Selected text, between the arrows:\n<<<\n\(text)\n>>>")
         }
@@ -131,34 +132,50 @@ public struct MacDesktop: OperatorDesktop {
             let name = [hit?.label].compactMap { $0 }
             // A field is often named after what is done with it, "Send a message to #general", and a
             // click in it does none of that.
-            return OperatorActionFacts(
+            var facts = OperatorActionFacts(
                 declared: effect, labels: hit?.isField == true ? [] : [target] + name, buttons: hit?.isButton == true ? name : [])
                 .aimed(at: point.flatMap(windows.window))
+            if facts.effect != .none { facts.isInDialog = point.map(probe.isInDialog) ?? false }
+            return facts
         case .drag(let target, _, let to, let effect):
             let point = view.desktopPoint(x: to.x, y: to.y, in: space)
             let onto = point.flatMap(probe.element)?.label
             return OperatorActionFacts(declared: effect, labels: [target, onto].compactMap { $0 }).aimed(at: point.flatMap(windows.window))
-        case .type(let text, _, let submitting, let effect):
+        case .type(let text, let replacing, let submitting, let effect):
             // A shell runs each line it is given, Return or not.
             let runs = OperatorActionFacts.isTerminal(keyboardOwner()?.bundleID) && text.contains(where: \.isNewline)
-            return facts(effect, pressing: submitting || runs ? ["return"] : [])
+            return facts(effect, pressing: submitting || runs ? ["return"] : []) { held in
+                // A click in an address bar selects what is in it.
+                let isReplaced = replacing || held.trimmingCharacters(in: .whitespacesAndNewlines) == probe.selectedText()
+                return isReplaced ? text : held + text
+            }
         case .press(let keys, let effect):
-            return facts(effect, pressing: KeyChords.parse(keys))
+            return facts(effect, pressing: KeyChords.parse(keys)) { $0 }
+        case .openURL(let address):
+            return OperatorActionFacts(declared: .none, addresses: [address])
         default:
             return OperatorActionFacts(declared: .none)
         }
     }
 
-    private func facts(_ effect: OperatorEffect, pressing chords: [String]) -> OperatorActionFacts {
+    /// - Parameter entering: what the field holds when Return is pressed, from what it holds now.
+    private func facts(
+        _ effect: OperatorEffect, pressing chords: [String], entering: (String) -> String
+    ) -> OperatorActionFacts {
         let owner = keyboardOwner()
         let presses = chords.contains("return") || chords.contains("space")
         let submits = chords.contains { $0.hasSuffix("return") } && !OperatorActionFacts.isTerminal(owner?.bundleID)
         let field = presses || submits ? probe.focusedElement() : nil
+        let isInBrowser = Self.isBrowser(owner?.bundleID)
+        // An address bar has one line.
+        let held = field?.value ?? ""
+        let address = submits && !held.contains(where: \.isNewline)
+            ? OperatorActionFacts.address(typed: entering(held), inBrowser: isInBrowser) : nil
         return OperatorActionFacts(
             declared: effect, buttons: presses ? probe.buttonsForReturn() : [], chords: chords,
-            isWebComposer: presses && field?.role == "AXTextArea"
-                && owner?.bundleID.map(AXBrowserDriver.browserBundleIDs.contains) == true,
-            text: submits ? field?.value.map { String($0.suffix(2000)) } : nil)
+            isWebComposer: presses && field?.role == "AXTextArea" && isInBrowser,
+            text: submits ? field?.value.map { String($0.suffix(2000)) } : nil,
+            addresses: [address].compactMap { $0 })
             .aimed(at: owner)
     }
 
@@ -190,7 +207,7 @@ public struct MacDesktop: OperatorDesktop {
         switch action {
         case .click(let target, let at, let button, let count, _, let holding):
             let point = try locate(at)
-            let hit = probe.element(at: point).map { Self.oneLine($0.summary) }
+            let hit = probe.element(at: point).map(Self.name)
             let keys = try holding.isEmpty ? [] : EventSynthesizer.parseModifiers(holding)
             await makeWay(point)
             try EventSynthesizer.$modifierFlags.withValue(keys) {
@@ -199,7 +216,7 @@ public struct MacDesktop: OperatorDesktop {
             return "Clicked \(hit ?? target)\(holding.isEmpty ? "" : " with \(holding)")."
         case .hover(let target, let at):
             let point = try locate(at)
-            let hit = probe.element(at: point).map { Self.oneLine($0.summary) }
+            let hit = probe.element(at: point).map(Self.name)
             await makeWay(point)
             // Entering is what opens a menu, and a pointer that was there already does not enter.
             try synthesizer.mouseMove(to: CGPoint(x: max(point.x - 2, view.region.minX), y: point.y))
@@ -281,10 +298,10 @@ public struct MacDesktop: OperatorDesktop {
         for chord in chords where (try? EventSynthesizer().parseKeyChord(chord)) == nil {
             throw OperatorInputRefused("There is no key named “\(chord)”.")
         }
-        // What Return would press was judged by where the keyboard is now, and Tab moves it.
-        if let tab = chords.firstIndex(where: { $0.hasSuffix("tab") }),
-           chords[tab...].contains(where: { $0.hasSuffix("return") || $0.hasSuffix("space") }) {
-            throw OperatorInputRefused("Press tab by itself and see what it selects before pressing return or space.")
+        // What Return would do was judged by where the keyboard is now and what is in the field.
+        if let change = chords.firstIndex(where: { $0.hasSuffix("tab") || $0 == "cmd+v" }),
+           chords[change...].contains(where: { $0.hasSuffix("return") || $0.hasSuffix("space") }) {
+            throw OperatorInputRefused("Press \(chords[change]) by itself and look at the result before pressing return or space.")
         }
         if chords.contains("cmd+v") { await paster.returnClipboard() }
         for (index, chord) in chords.enumerated() {
@@ -364,7 +381,15 @@ public struct MacDesktop: OperatorDesktop {
 
     private static func name(_ window: DesktopWindows.Window) -> String {
         window.title.isEmpty || PrivacyFilter.isExcluded(window) ? window.appName
-            : "\(window.appName), window “\(oneLine(String(window.title.prefix(120))))”"
+            : "\(window.appName), window “\(oneLine(window.title).prefix(120))”"
+    }
+
+    /// "button “送信”".
+    static func name(_ element: AccessibilityProbe.Element) -> String {
+        var element = element
+        // Cut afterwards: half a key is not recognized as one.
+        element.label = element.label.map { String(oneLine(String($0.prefix(1000))).prefix(80)) }
+        return element.summary
     }
 
     /// Text from the screen, as it may appear in a sentence of the app's own.
@@ -380,8 +405,15 @@ public struct MacDesktop: OperatorDesktop {
             return !["AXTextField", "AXComboBox"].contains(role)
         }
         // Google Sheets keeps the keyboard in an invisible field, also when no cell is being edited.
-        return AXBrowserDriver.browserBundleIDs.contains(bundleID)
+        return isBrowser(bundleID)
             && ["Google スプレッドシート", "Google Sheets", "Google 스프레드시트", ".xlsx"].contains(where: title.contains)
+    }
+
+    /// A browser, or a page that one of them has made an app of: com.google.Chrome.app.…,
+    /// com.apple.Safari.WebApp.….
+    static func isBrowser(_ bundleID: String?) -> Bool {
+        guard let bundleID else { return false }
+        return AXBrowserDriver.browserBundleIDs.contains { bundleID == $0 || bundleID.hasPrefix("\($0).") }
     }
 
     /// Whether a field shows the end of what was entered, however it wraps the lines.

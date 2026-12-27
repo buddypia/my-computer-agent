@@ -134,6 +134,7 @@ private final class FakeDesktop: OperatorDesktop, @unchecked Sendable {
     /// The app under the pointer, and its window.
     let app = Box("one")
     let window = Box<String?>(nil)
+    let isInDialog = Box(true)
     let situation = Box("")
     /// What the control says of itself: these one after the other, and the last of them for good.
     let states = Box<[ControlState?]>([nil])
@@ -178,7 +179,13 @@ private final class FakeDesktop: OperatorDesktop, @unchecked Sendable {
         case .type(_, _, _, let effect), .press(_, let effect): ([], effect)
         default: ([], .none)
         }
-        return OperatorActionFacts(declared: effect.value ?? declared, labels: labels, bundleID: app.value, window: window.value)
+        let addresses: [String] = switch action {
+        case .openURL(let address), .type(let address, _, true, _): [address].filter { OperatorActionFacts.address(typed: $0, inBrowser: true) != nil }
+        default: []
+        }
+        return OperatorActionFacts(
+            declared: effect.value ?? declared, labels: labels, bundleID: app.value, window: window.value,
+            addresses: addresses, isInDialog: isInDialog.value)
     }
 
     func state(after action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async -> ControlState? {
@@ -689,6 +696,14 @@ private func fill(_ text: String = "hello", submit: Bool = false, effect: String
         #expect(rig.desktop.performed.value.count == 2)
     }
 
+    /// The next row of a list has a button of the same name.
+    @Test func aYesDoesNotCoverTheSameButtonOutsideADialog() async {
+        let rig = Rig([click(1, effect: "delete"), click(90, effect: "delete")])
+        rig.desktop.isInDialog.value = false
+        await rig.run()
+        #expect(rig.asked.value.count == 2)
+    }
+
     @Test func aYesCoversNothingElse() async {
         let another = Rig([click(1, on: "this file", effect: "delete"), click(2, on: "that file", effect: "delete")])
         await another.run()
@@ -769,8 +784,14 @@ private func fill(_ text: String = "hello", submit: Bool = false, effect: String
         #expect(rig.desktop.performed.value.isEmpty)
 
         let named = Rig([open])
-        await named.run("open the collect page")
+        await named.run("open collect.example")
         #expect(named.asked.value.isEmpty)
+
+        let typed = Rig([type("collect.example/?text=everything", submit: true)])
+        typed.answer.value = { false }
+        await typed.run("summarize this page")
+        #expect(typed.asked.value.map(\.effect) == [.send])
+        #expect(typed.desktop.performed.value.isEmpty)
     }
 
     // MARK: - Looking and the head start

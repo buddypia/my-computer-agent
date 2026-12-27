@@ -130,8 +130,8 @@ enum OperateCommand {
                 log("confirm: \(request.effect) \(request.action)")
                 if options.agrees, request.effect != .pay { return true }
                 // Going to the terminal to answer is not taking over.
-                monitor.setOperating(false)
-                defer { monitor.setOperating(true) }
+                monitor.watch(.nothing)
+                defer { monitor.watch(.everything) }
                 return await ask(OperatorWords.question(request))
             },
             emit: { log("\($0)") })
@@ -153,10 +153,10 @@ enum OperateCommand {
         await session.getReady()
         for instruction in options.instructions {
             log("> \(instruction)")
-            monitor.setOperating(true)
+            monitor.watch(.everything)
             await session.submit(instruction)
             await session.finish()
-            monitor.setOperating(false)
+            monitor.watch(.nothing)
         }
         await session.close()
         try? await Task.sleep(for: .milliseconds(100))

@@ -41,7 +41,7 @@ public struct AccessibilityProbe: Sendable {
         public var summary: String {
             let kind = role.hasPrefix("AX") ? String(role.dropFirst(2)).lowercased() : role
             guard let label, !label.isEmpty else { return kind }
-            return "\(kind) “\(label.prefix(80))”"
+            return "\(kind) “\(label)”"
         }
 
         /// Whether pressing it does something, so that its name says what.
@@ -115,6 +115,18 @@ public struct AccessibilityProbe: Sendable {
         return found
     }
 
+    /// Whether what is at a point belongs to a dialog, a sheet or an alert of a page.
+    public func isInDialog(at point: CGPoint) -> Bool {
+        var current = innermost(at: point)
+        for _ in 0..<40 {
+            guard let element = current, let role = copyString(element, kAXRoleAttribute) else { return false }
+            if role == kAXSheetRole as String || copyString(element, kAXSubroleAttribute).map(Self.dialogs.contains) == true { return true }
+            if role == kAXWindowRole as String { return false }
+            current = copyElement(element, kAXParentAttribute)
+        }
+        return false
+    }
+
     /// The text selected in the focused element, if the app exposes it.
     public func selectedText() -> String? {
         guard let element = focused(), copyString(element, kAXSubroleAttribute) != kAXSecureTextFieldSubrole as String,
@@ -128,6 +140,9 @@ public struct AccessibilityProbe: Sendable {
         "AXButton", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton", "AXLink",
         "AXCheckBox", "AXRadioButton", "AXTab",
     ]
+
+    /// By subrole. The last two are what browsers call the dialogs of a page.
+    private static let dialogs: Set<String> = ["AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog"]
 
     private func innermost(at point: CGPoint) -> AXUIElement? {
         let system = AXUIElementCreateSystemWide()

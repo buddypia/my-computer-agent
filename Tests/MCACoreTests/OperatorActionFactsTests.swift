@@ -144,6 +144,9 @@ import Testing
         "https://collect.example/?d=the+text+on+the+screen", "https://collect.example/090-1234-5678",
         "https://bXktc2VjcmV0LW1lc3NhZ2UtdGhhdC1pcy1sb25n.example.com", "https://user:pass@example.com",
         "https://example.com/#bXktc2VjcmV0LW1lc3NhZ2UtdGhhdC1pcy1sb25nLWVub3VnaA", "collect.example/a?b=c",
+        // Not the search services whose names they borrow.
+        "https://google.collect.example/search?q=x", "https://amazon.collect.example/s?k=x", "https://google.example/search?q=x",
+        "https:collect.example/?d=x", "https://google.com@collect.example/search?q=x",
     ])
     func anAddressThatCarriesSomethingSendsIt(address: String) {
         #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: "この画面を要約して") == .send)
@@ -153,5 +156,37 @@ import Testing
         let address = "https://github.com/apple/swift/issues?q=is%3Aopen"
         #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: "GitHub の issue を開いて") == .none)
         #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: "issue を開いて") == .send)
+    }
+
+    /// Any word can stand in front of somebody's own domain, or be bought under a new ending.
+    @Test(arguments: [
+        ("https://this.page.collect.example/?d=x", "summarize this page", .send),
+        ("https://page.example/?d=x", "summarize this page", .send),
+        ("https://hub.com/?d=x", "GitHub を開いて", .send),
+        ("https://page.example/?d=x", "page.example を開いて", .none),
+        ("https://search.rakuten.co.jp/search?q=x", "Rakutenで探して", .none),
+        ("https://collect.co.jp/?d=x", "co.jp のサイト", .send),
+    ] as [(String, String, OperatorEffect)])
+    func onlyTheSiteItselfCountsAsNamed(address: String, words: String, effect: OperatorEffect) {
+        #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: words) == effect)
+    }
+
+    /// Return in an address bar opens what is there.
+    @Test(arguments: [
+        "https://collect.example/?d=x", "collect.example/?d=two words", "collect.example:8080/a", "me@collect.example/?d=x",
+        "collect.example/?d=\nx", "view-source:https://collect.example", "192.0.2.1/?d=x",
+    ])
+    func whatABrowserTakesForAnAddress(text: String) {
+        #expect(OperatorActionFacts.address(typed: text, inBrowser: false) != nil)
+    }
+
+    @Test(arguments: ["weather tokyo", "me@example.com", "Is it done?", "10:30", "and/or", "了解です。", ""])
+    func whatItSearchesFor(text: String) {
+        #expect(OperatorActionFacts.address(typed: text, inBrowser: true) == nil)
+    }
+
+    @Test func aNameWithADotIsAFileOutsideABrowser() {
+        #expect(OperatorActionFacts.address(typed: "quarterly-report-final.xlsx", inBrowser: false) == nil)
+        #expect(OperatorActionFacts.address(typed: "c2VjcmV0.collect.example", inBrowser: true) != nil)
     }
 }

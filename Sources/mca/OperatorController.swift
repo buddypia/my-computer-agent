@@ -105,7 +105,7 @@ final class OperatorController {
     private let monitor = HumanInputMonitor()
     private var state = OperatorState() { didSet { if state != oldValue { show() } } }
     /// Whether the user's hand on the mouse is an interruption.
-    private var isOperating = false { didSet { if isOperating != oldValue { monitor.setOperating(isOperating) } } }
+    private var watch = HumanInputMonitor.Watch.nothing { didSet { if watch != oldValue { monitor.watch(watch) } } }
 
     private var engine: OperatorEngine?
     private var session: OperatorSession?
@@ -262,7 +262,7 @@ final class OperatorController {
     private func obey(_ words: String, spoken: Bool = false) {
         stayAwhile()
         switch SpokenCommand.parse(words, answering: asked?.about, marksVisible: pill.hasMarks) {
-        case .approve: decide(true, spoken: spoken)
+        case .approve: decide(true, inWords: true)
         case .decline: decide(false)
         case .clearMarks: panels.clearMarks()
         case .stop where state.isWorking: stop()
@@ -389,11 +389,11 @@ final class OperatorController {
         }
     }
 
-    /// - Parameter spoken: a voice in the room is not enough to spend money.
-    private func decide(_ yes: Bool, spoken: Bool = false) {
+    /// - Parameter inWords: that is not enough to spend money.
+    private func decide(_ yes: Bool, inWords: Bool = false) {
         guard let asked, let question = pill.question else { return }
         // Nobody can have read it yet; the press or the word was meant for something else.
-        if yes, ContinuousClock.now - asked.since < .milliseconds(500) || (spoken && !question.canBeSpoken) { return }
+        if yes, ContinuousClock.now - asked.since < .milliseconds(500) || (inWords && !question.canBeSpoken) { return }
         answer(yes)
         setSpeaking(false)
     }
@@ -522,8 +522,15 @@ final class OperatorController {
         } else {
             localized("Type or turn on the microphone", "文字かマイクで頼んでください", "글자나 마이크로 요청하세요")
         }
-        // Pointing at things while explaining, or answering a question, is not taking over.
-        isOperating = state.isWorking && state.asking == nil && state.hearing == nil && !pill.isTyping
+        watch = if !state.isWorking || pill.isTyping {
+            .nothing
+        } else if let asked {
+            // It waits for them, or goes ahead without them.
+            asked.countdown == nil ? .nothing : .clicksAndKeys
+        } else {
+            // Somebody else in the room may be the one who is talking.
+            state.hearing == nil ? .everything : .clicksAndKeys
+        }
     }
 
     /// Turns the microphone off, and then goes away, when nobody has wanted anything for a while.

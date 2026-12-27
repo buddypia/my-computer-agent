@@ -452,13 +452,15 @@ public actor OperatorSession {
 
         /// Not used yet, it covers the same input once. Used, it covers the button of the same
         /// name in the dialog that many apps answer with: "Delete", and then "Delete" again
-        /// is one decision. Another message, payment or command never is.
+        /// is one decision. The next row of a list has such a button too, and is another one;
+        /// so is another message, payment or command.
         func covers(_ other: OperatorAction, effect: OperatorEffect, facts: OperatorActionFacts) -> Bool {
             guard state != .tentative, effect == self.effect, facts.bundleID == self.facts.bundleID else { return false }
             guard case .click = action, case .click = other else {
                 return state == .unused && other == action && facts.isSame(as: self.facts)
             }
-            return (state == .unused ? facts.isInSameWindow(as: self.facts) : [.delete, .permission, .install].contains(effect))
+            return (state == .unused
+                ? facts.isInSameWindow(as: self.facts) : facts.isInDialog && [.delete, .permission, .install].contains(effect))
                 && self.facts.labels.contains { name in facts.labels.contains { Self.isSame(name, $0) } }
         }
 
@@ -470,8 +472,8 @@ public actor OperatorSession {
 
     private func judge(_ action: OperatorAction, on view: ScreenView) async -> (facts: OperatorActionFacts, effect: OperatorEffect) {
         let facts = await desktop.facts(about: action, on: view, in: model.coordinates)
-        guard case .openURL(let address) = action else { return (facts, facts.effect) }
-        return (facts, .worse(facts.effect, OperatorActionFacts.effect(ofOpening: address, saidByUser: said.joined(separator: "\n"))))
+        let words = said.joined(separator: "\n")
+        return (facts, facts.addresses.reduce(facts.effect) { .worse($0, OperatorActionFacts.effect(ofOpening: $1, saidByUser: words)) })
     }
 
     /// Asks the user where the input calls for it.

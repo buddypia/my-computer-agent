@@ -49,6 +49,21 @@ import Testing
         #expect(register(.click, at: 12.2, in: &detector))
     }
 
+    /// While they are talking, a hand that moves the mouse only points at things.
+    @Test func movesMayBeLeftOut() {
+        var detector = armed()
+        detector.arm(at: 12, forMoves: false)
+        #expect(!register(.move(distance: 100), at: 13, in: &detector))
+        // It has not stopped yet when they fall silent.
+        detector.arm(at: 14)
+        #expect(!register(.move(distance: 100), at: 14.5, in: &detector))
+        #expect(register(.move(distance: 100), at: 15, in: &detector))
+
+        var clicked = armed()
+        clicked.arm(at: 12, forMoves: false)
+        #expect(register(.click, at: 12.1, in: &clicked))
+    }
+
     @Test func disarmingEndsIt() {
         var detector = armed()
         detector.disarm()

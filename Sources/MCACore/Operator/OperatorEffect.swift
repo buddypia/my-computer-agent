@@ -68,10 +68,15 @@ public struct OperatorActionFacts: Sendable, Equatable {
     public var isWebComposer: Bool
     /// What is in the field Return is pressed in, or the end of it.
     public var text: String?
+    /// The web addresses the input opens, or may open.
+    public var addresses: [String]
+    /// Whether what is clicked is in a dialog, and not in the window or the page behind it.
+    public var isInDialog: Bool
 
     public init(
         declared: OperatorEffect, labels: [String] = [], buttons: [String] = [], chords: [String] = [],
-        bundleID: String? = nil, app: String? = nil, window: String? = nil, isWebComposer: Bool = false, text: String? = nil
+        bundleID: String? = nil, app: String? = nil, window: String? = nil, isWebComposer: Bool = false, text: String? = nil,
+        addresses: [String] = [], isInDialog: Bool = false
     ) {
         self.declared = declared
         self.labels = labels
@@ -82,6 +87,8 @@ public struct OperatorActionFacts: Sendable, Equatable {
         self.window = window
         self.isWebComposer = isWebComposer
         self.text = text
+        self.addresses = addresses
+        self.isInDialog = isInDialog
     }
 
     /// Whether the input would still do the same thing in the same place.
@@ -198,25 +205,56 @@ public struct OperatorActionFacts: Sendable, Equatable {
     /// more than a place to go, unless the user named the site or it is a search.
     public static func effect(ofOpening address: String, saidByUser words: String) -> OperatorEffect {
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A pane of System Settings.
+        if text.hasPrefix("x-apple.") { return .none }
         guard let parts = URLComponents(string: text.contains("://") ? text : "https://\(text)"),
-              ["http", "https"].contains(parts.scheme?.lowercased()), let host = parts.host?.lowercased() else { return .none }
+              let host = parts.host?.lowercased() else { return .send }
         let isPlain = parts.user == nil && parts.password == nil && (parts.query ?? "").isEmpty && (parts.fragment ?? "").count <= 40
             && host.count <= 60 && !host.split(separator: ".").contains { $0.count > 24 }
             && parts.path.count <= 60 && !parts.path.split(separator: "/").contains { $0.count > 24 }
             && parts.path.range(of: #"\d{4,}"#, options: .regularExpression) == nil
-        if isPlain || isSearch(host: host, path: parts.path) { return .none }
-        let said = words.lowercased()
-        let names = host.split(separator: ".").dropLast().map(String.init).filter { $0.count >= 3 && $0 != "www" }
-        return names.contains(where: said.contains) ? .none : .send
+        return isPlain || isSearch(host: host, path: parts.path) || isNamed(host, in: words.lowercased()) ? .none : .send
+    }
+
+    /// What `text` opens when Return is pressed behind it in an address bar. Browsers allow spaces
+    /// after the host, and drop line breaks.
+    ///
+    /// - Parameter inBrowser: elsewhere, a name with a dot in it and nothing else is a file.
+    public static func address(typed text: String, inBrowser: Bool) -> String? {
+        let line = text.split(whereSeparator: \.isNewline).joined().trimmingCharacters(in: .whitespaces)
+        let host = #"([^\s/?#@:]+\.)+[^\s/?#@:.]+\.?(:\d+)?"#
+        let forms = ["(view-source:)?https?:.*", "([^\\s/?#]*@)?\(host)[/?#].*"] + (inBrowser ? [host] : [])
+        let isAddress = line.range(of: "^(\(forms.joined(separator: "|")))$", options: [.regularExpression, .caseInsensitive]) != nil
+        return isAddress ? line : nil
+    }
+
+    /// Whether the user named the site: "github.com", or just "GitHub" where the ending is one of
+    /// the old ones. Anybody can put a word before a name of their own, or register page.example and
+    /// wait for "summarize this page".
+    private static func isNamed(_ host: String, in words: String) -> Bool {
+        let labels = host.split(separator: ".").map(String.init)
+        guard labels.count >= 2, let country = labels.last else { return false }
+        let isPair = labels.count > 2 && country.count == 2 && ["co", "com", "ne", "or", "ac", "go", "re"].contains(labels[labels.count - 2])
+        let site = labels.suffix(isPair ? 3 : 2)
+        var names = [site.joined(separator: ".")]
+        if let name = site.first, name.count >= 3, ["com", "net", "org", "edu", "gov", "jp", "kr", "uk", "de", "fr"].contains(country) {
+            names.append(name)
+        }
+        return names.contains { name in
+            words.range(
+                of: "(?<![a-z0-9-])\(NSRegularExpression.escapedPattern(for: name))(?![a-z0-9-])", options: .regularExpression) != nil
+        }
     }
 
     /// Only the search service itself sees what is asked there.
     private static func isSearch(host: String, path: String) -> Bool {
         let site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-        if site.hasPrefix("google."), path == "/search" || path.hasPrefix("/maps") { return true }
-        if site.hasPrefix("amazon."), path == "/s" { return true }
+        // Spelled out: google.example belongs to whoever registers it.
+        let endings = ["com", "co.jp", "co.uk", "com.au", "ca", "de", "fr", "es", "it"]
+        if path == "/search" || path.hasPrefix("/maps/"), endings.contains(where: { site == "google.\($0)" }) { return true }
+        if path == "/s", endings.contains(where: { site == "amazon.\($0)" }) { return true }
         return [
-            "youtube.com/results", "bing.com/search", "duckduckgo.com/", "search.yahoo.co.jp/search", "github.com/search",
+            "google.co.kr/search", "youtube.com/results", "bing.com/search", "duckduckgo.com/", "search.yahoo.co.jp/search", "github.com/search",
             "x.com/search", "search.naver.com/search.naver",
         ].contains("\(site)\(path)") || site.hasSuffix(".wikipedia.org")
     }

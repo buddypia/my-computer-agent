@@ -174,7 +174,8 @@ top of the screen. The app you are working in keeps the keyboard.
 - **It leaves some things to you.** It does not type into password fields, and
   it neither sees nor touches password managers and the apps you exclude.
 
-What leaves the Mac: a picture of the display you are using, each time it looks;
+What leaves the Mac: a picture of the display you are using, or of another one the
+task is on, each time it looks;
 the name of the app and window in front; what the pointer is on; the text you
 have selected; your words, as text; and the notes of the meeting you are in or
 have just left, when you ask about it. They go to OpenAI, or to the provider

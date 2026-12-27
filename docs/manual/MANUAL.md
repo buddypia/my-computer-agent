@@ -141,7 +141,7 @@ Press `⌃⌥V` to speak or `⌥Space` to type, or choose **Talk to It** or **Ty
 **While it works**
 
 - The microphone stays on. The next sentence corrects or continues the task: "no, the other one", "and send it".
-- **To stop it**: the button on the pill, `Esc` twice within a second, `⌃⌥V`, or say "stop". It also stops as soon as you use the mouse or the keyboard yourself. Say or press **Go on** to continue.
+- **To stop it**: the button on the pill, `Esc` twice within a second, `⌃⌥V`, or say "stop". It also stops as soon as you use the mouse or the keyboard yourself. While you are talking to it, or a countdown is running, moving the mouse only points at things, and a click or a key stops it. Say or press **Go on** to continue.
 - After 60 steps it pauses and asks whether to go on. When nothing it tries has an effect, it stops earlier and says what is in the way.
 - The microphone turns off after a minute and a half without a word, and the pill goes away a few minutes later. For ten minutes after that it still knows what you were talking about.
 
@@ -155,7 +155,7 @@ With **Run operations without asking (auto mode)** turned on (Settings ▸ Gener
 - Look at or click in password managers, private browsing windows and anything else on your exclusion list.
 - Start anything while a meeting is being listened to because of what somebody says there. During a meeting you write your requests.
 
-**What is sent, and when.** Each look is a picture of the display the pointer is on, without excluded windows and without this app's own. With it go the name of the app and window in front, what the pointer is on, the text you have selected (secrets masked) and your words as text. After an input, the end of what the field now contains (secrets masked), or whether the switch is on, goes back as well. When you ask about the meeting you are in or have just left, its notes and transcript go along. They go to OpenAI, or, without an OpenAI key, to the provider whose key you added. The first picture is sent when the pill opens and a new one when you begin to speak, so that it is ready when you finish. Your voice is turned into text on this Mac.
+**What is sent, and when.** Each look is a picture of the display the pointer is on, or of another one the task has led to, without excluded windows and without this app's own. With it go the name of the app and window in front, what the pointer is on, the text you have selected (secrets masked) and your words as text. After an input, the end of what the field now contains (secrets masked), or whether the switch is on, goes back as well. When you ask about the meeting you are in or have just left, its notes and transcript go along. They go to OpenAI, or, without an OpenAI key, to the provider whose key you added. The first picture is sent when the pill opens and a new one when you begin to speak, so that it is ready when you finish. Your voice is turned into text on this Mac.
 
 **What it costs.** You pay your provider for what you use. A step sends one picture and gets a line back. In our tests a task of five or six steps cost about one and a half US cents with the default model.
 
@@ -259,7 +259,7 @@ Run with no command to start the app (`mca run`). Global option, placed before t
 | `mca capture [seconds]` | Wait N seconds (default 0), then read the focused window once and print what was extracted. Says when the window is excluded by the privacy filter. |
 | `mca ask "question"` | One-shot question with current desktop context; the answer streams to stdout. |
 | `mca search "terms"` | Search recorded history (with on-device query expansion). Prints up to 20 matches. |
-| `mca operate "what to do"` | What Talk to It does, from a terminal. Asks y/n there before anything that cannot be undone; `--yes` agrees to all of it except payments. `--check` reports permissions, connection and speech model. |
+| `mca operate "what to do"` | What Talk to It does, from a terminal. Asks y/n there before anything that cannot be undone; `--yes` agrees to all of it except payments. `--check` reports the permissions and whether there is an OpenAI key; with points (`--check 200,300`) also what the app there says is at each. |
 | `mca meeting …` | The meeting assistant on a recording (`--them`, `--me`, `--room`), on written lines (`--transcript`) or on live sound (`--live <seconds>`). |
 | `mca act …` | Perform screen actions (see below). |
 | `mca browser …` | Drive a Chromium browser by element references (see below). |
@@ -517,7 +517,7 @@ Other keys: `Esc` twice within a second stops Talk to It, or puts the pill away;
 |---|---|
 | Captured window text, OCR, history, search index | Stays in the local database on your Mac. |
 | On-device "worth interrupting?" gate | Apple's on-device model. Only items that pass it reach a cloud model. Without Apple Intelligence the gate falls back to a cloud model. |
-| Talk to It: pictures of the display you are using (from the moment the pill opens), the app and window in front, what the pointer is on, the selected text, the end of what is in a field it has just used, your words as text | Sent to OpenAI, or to Gemini or Anthropic without an OpenAI key. OpenAI is asked not to store them. |
+| Talk to It: pictures of the display you are using, or of another one the task is on (from the moment the pill opens), the app and window in front, what the pointer is on, the selected text, the end of what is in a field it has just used, your words as text | Sent to OpenAI, or to Gemini or Anthropic without an OpenAI key. OpenAI is asked not to store them. |
 | Talk to It and meetings: your voice, the others' voices | Turned into text on this Mac. Never stored or sent. |
 | Meetings: the transcript, what you wrote about yourself, one picture of the screen when the talk is about it | Sent to the same provider. On this Mac they are in memory only, except for what you wrote about yourself, which is kept with the preferences. |
 | Things looked up on the web | The question goes to the provider's web search. |

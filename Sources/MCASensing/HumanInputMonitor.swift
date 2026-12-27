@@ -48,10 +48,22 @@ public final class HumanInputMonitor {
         lastEscape = nil
     }
 
-    /// Call when the operator starts and stops sending input. Only while it does is
-    /// the user's own input an interruption; the rest of the time it is just work.
-    public func setOperating(_ operating: Bool) {
-        operating ? detector.arm(at: ProcessInfo.processInfo.systemUptime) : detector.disarm()
+    /// What of the user's own input is an interruption.
+    public enum Watch: Sendable {
+        /// Nothing: the operator is not sending any, so it is just work.
+        case nothing
+        /// While they are talking or have a moment to object, a hand that moves the mouse only
+        /// points at things.
+        case clicksAndKeys
+        case everything
+    }
+
+    public func watch(_ watch: Watch) {
+        switch watch {
+        case .nothing: detector.disarm()
+        case .clicksAndKeys: detector.arm(at: ProcessInfo.processInfo.systemUptime, forMoves: false)
+        case .everything: detector.arm(at: ProcessInfo.processInfo.systemUptime)
+        }
     }
 
     private func handle(_ event: NSEvent) {
@@ -106,17 +118,21 @@ struct TakeoverDetector {
     private static let distance: Double = 40
 
     private var armedAt: TimeInterval?
+    /// Moves count from later on, or not at all.
+    private var armedForMovesAt: TimeInterval?
     private var recent: [(at: TimeInterval, distance: Double)] = []
 
-    mutating func arm(at time: TimeInterval) {
+    mutating func arm(at time: TimeInterval, forMoves: Bool = true) {
         // Already armed: keep the original start, or a long task would restart the
         // grace period with every input.
         if armedAt == nil { armedAt = time }
+        armedForMovesAt = forMoves ? armedForMovesAt ?? time : nil
         recent = []
     }
 
     mutating func disarm() {
         armedAt = nil
+        armedForMovesAt = nil
         recent = []
     }
 
@@ -129,6 +145,7 @@ struct TakeoverDetector {
         case .key, .click:
             break
         case .move(let step):
+            guard let armedForMovesAt, time - armedForMovesAt >= Self.grace else { return false }
             recent.removeAll { time - $0.at > Self.window }
             recent.append((time, step))
             guard recent.reduce(0, { $0 + $1.distance }) > Self.distance else { return false }

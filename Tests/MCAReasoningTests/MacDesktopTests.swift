@@ -30,7 +30,7 @@ import Testing
     }
 
     /// Return was judged by where the keyboard is before Tab moves it.
-    @Test(arguments: ["tab return", "cmd+a, tab, space", "cmd+a nosuchkey", " "])
+    @Test(arguments: ["tab return", "cmd+a, tab, space", "cmd+v, return", "cmd+a nosuchkey", " "])
     func aSequenceIsRefusedAsAWhole(keys: String) async {
         #expect(await isRefused(.press(keys: keys, effect: .none)))
     }
@@ -44,6 +44,22 @@ import Testing
     ] as [(String?, String?, String, Bool)])
     func whereReplacingWouldOverwriteATable(role: String?, bundleID: String?, title: String, expected: Bool) {
         #expect(MacDesktop.isTable(role: role, bundleID: bundleID, title: title) == expected)
+    }
+
+    @Test(arguments: [
+        ("com.google.Chrome", true), ("com.google.Chrome.app.abc", true), ("com.apple.Safari.WebApp.1", true),
+        ("com.google.ChromeRemoteDesktop", false), (nil, false),
+    ] as [(String?, Bool)])
+    func aPageMadeAnAppIsABrowserToo(bundleID: String?, expected: Bool) {
+        #expect(MacDesktop.isBrowser(bundleID) == expected)
+    }
+
+    /// Cutting it first would leave half a key, which nothing recognizes.
+    @Test func aNameIsMaskedBeforeItIsCut() {
+        let key = "sk-proj-" + String(repeating: "a1B2", count: 12)
+        let name = MacDesktop.name(.init(role: "AXStaticText", label: String(repeating: "x", count: 60) + " " + key))
+        #expect(!name.contains("sk-proj-"))
+        #expect(MacDesktop.name(.init(role: "AXButton", label: "送信")) == "button “送信”")
     }
 
     @Test func aFieldMayWrapWhatWasEntered() {
