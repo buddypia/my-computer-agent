@@ -134,6 +134,8 @@ final class SettingsModel {
     /// where it would do nothing.
     var onDeviceCanEnable = false
     var isCapturable: Bool
+    /// Who sees the screen and the words when the user talks to it. Nil without a key.
+    var operatorProvider: String?
     /// How stored keys are protected on this Mac. Shown because the hardware
     /// and software cases are not equally strong.
     var protection: SecretStore.Protection = .secureEnclave
@@ -147,24 +149,24 @@ final class SettingsModel {
 
     static let providers: [(id: String, title: String, hint: LocalizedText)] = [
         (
+            "openai-compatible", "OpenAI",
+            (
+                "Talk to It and the meeting assistant run on this. Also a fallback for chat answers.",
+                "「話しかけて操作」と会議アシスタントが使います。チャットの回答のフォールバックにもなります。",
+                "‘말로 시키기’와 회의 도우미가 사용합니다. 채팅 답변의 대체 경로이기도 합니다."
+            )
+        ),
+        (
             "gemini", "Google Gemini",
             (
-                "Primary route for triage, answers and vision.",
-                "トリアージ・回答・画像理解の主経路です。",
-                "분류·답변·이미지 이해의 주 경로입니다."
+                "Chat, live conversation and advice about the screen. Stands in for OpenAI when that has no key.",
+                "チャット、リアルタイム会話、画面についての助言が使います。OpenAI のキーがないときは、その代わりにも使います。",
+                "채팅, 실시간 대화, 화면에 대한 조언이 사용합니다. OpenAI 키가 없을 때는 그 대신으로도 사용합니다."
             )
         ),
         (
             "anthropic", "Anthropic",
-            ("Fallback for answers.", "回答のフォールバックです。", "답변의 대체 경로입니다.")
-        ),
-        (
-            "openai-compatible", "OpenAI-compatible",
-            (
-                "Fallback for answers. Also used for Ollama-style endpoints.",
-                "回答のフォールバック。Ollama 形式のエンドポイントにも使います。",
-                "답변의 대체 경로. Ollama 형식 엔드포인트에도 사용합니다."
-            )
+            ("Fallback for chat answers.", "チャットの回答のフォールバックです。", "채팅 답변의 대체 경로입니다.")
         ),
         (
             "typesafe", "TypeSafe AI (Jev)",
@@ -382,6 +384,7 @@ final class SettingsModel {
         protection = SecretStore.shared.protection()
 
         let router = ModelRouter(policy: configuration.routing, credentials: credentials)
+        operatorProvider = OperatorEngine.available(from: router)?.provider
         routes = AgentTask.allCases.map { task in
             RouteStatus(
                 task: task.rawValue,
@@ -454,25 +457,15 @@ private struct GeneralSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                SettingsSection(localized("Voice", "音声での会話", "음성 대화")) {
-                    // Described, not chosen. Each mode has its own button on
-                    // every surface, so a picker here would be a second answer
-                    // to a question the buttons already answer — and the one
-                    // most likely to be out of date, since it is the surface a
-                    // user looks at least often. What is left is the part a
-                    // button cannot carry: which of the two sends your voice
-                    // off this Mac.
+                SettingsSection(localized("Talk to It and Meetings", "話しかけて操作・会議アシスタント", "말로 시키기·회의 도우미")) {
+                    HowToUse(model: model)
+                }
+
+                SettingsSection(localized("Other Voice Features", "そのほかの音声機能", "그 밖의 음성 기능")) {
+                    // Described, not chosen: each has its own command under More.
                     ForEach(VoiceMode.allCases, id: \.rawValue) { mode in
                         VoiceModeNote(mode: mode)
                     }
-
-                    Text(localized(
-                        "⌃⌥V starts whichever of the two you used last, and ends it.",
-                        "⌃⌥V は、最後に使ったほうを始めます。もう一度押すと終了します。",
-                        "⌃⌥V 는 마지막에 사용한 쪽을 시작하고, 다시 누르면 종료합니다."))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
 
                     SettingsToggle(
                         localized(
@@ -510,29 +503,36 @@ private struct GeneralSettings: View {
                             "확인 없이 작업 실행 (자동 모드)"),
                         detail: localized(
                             """
-                            Off by default. On, clicks, typing, AppleScript, JavaScript, file \
-                            writes and tab changes run without “Approve this operation”; each one \
-                            is still listed in the chat. The assistant reads web pages and the \
-                            screen, so text written there can steer it into running a script or a \
-                            terminal command unchecked. Writes to startup files, ~/.ssh and system \
-                            folders stay refused, and the stop button still ends a task.
+                            Off by default. Talk to It clicks and types without asking either way, \
+                            and asks only before it sends, deletes, installs, allows or runs \
+                            something. On, those go ahead too, after a few seconds in which you \
+                            can stop them; a payment always waits for your click. The chat and the \
+                            other features run every operation without “Approve this operation” and \
+                            list it in the chat. The assistant reads web pages and the screen, so \
+                            text written there can steer it into something you did not want. Writes \
+                            to startup files, ~/.ssh and system folders stay refused, and the stop \
+                            button always ends a task.
                             """,
                             """
-                            既定はオフです。オンにすると、クリック・文字入力・AppleScript・\
-                            JavaScript・ファイル書き込み・タブ操作を「この操作を承認」なしで実行\
-                            します。実行した操作はチャットに記録されます。アシスタントは Web \
-                            ページや画面の文章を読むため、そこに書かれた指示に誘導されて、\
-                            スクリプトやターミナルのコマンドを確認なしで実行するおそれがあります。\
+                            既定はオフです。「話しかけて操作」では、クリックや文字入力はどちらの設定\
+                            でも確認なしで進み、送信・削除・インストール・許可・コマンドの実行の前に\
+                            だけ確認します。オンにすると、それらも数秒の猶予のあとに自動で進みます\
+                            （その間に止められます）。支払いは常にボタンでの確認が必要です。チャット\
+                            などのほかの機能では、すべての操作を「この操作を承認」なしで実行し、\
+                            チャットに記録します。アシスタントは Web ページや画面の文章を読むため、\
+                            そこに書かれた指示に誘導されて、望まない操作をするおそれがあります。\
                             起動ファイル・~/.ssh・システムフォルダへの書き込みは引き続き拒否され、\
-                            停止ボタンでいつでもタスクを止められます。
+                            停止ボタンでいつでも止められます。
                             """,
                             """
-                            기본값은 꺼짐입니다. 켜면 클릭·문자 입력·AppleScript·JavaScript·파일 \
-                            쓰기·탭 조작을 「이 작업 승인」 없이 실행하고, 실행한 작업은 채팅에 \
-                            기록됩니다. 어시스턴트는 웹 페이지와 화면의 글을 읽으므로, 거기에 적힌 \
-                            지시에 이끌려 스크립트나 터미널 명령을 확인 없이 실행할 수 있습니다. \
-                            시작 파일·~/.ssh·시스템 폴더에 쓰는 것은 계속 거부되며, 중지 버튼으로 \
-                            언제든 작업을 멈출 수 있습니다.
+                            기본값은 꺼짐입니다. ‘말로 시키기’에서는 클릭과 문자 입력은 어느 쪽이든 \
+                            확인 없이 진행하고, 보내기·삭제·설치·허용·명령 실행 전에만 확인합니다. \
+                            켜면 이것들도 몇 초 뒤에 자동으로 진행하며, 그 사이에 멈출 수 있습니다. \
+                            결제는 항상 버튼으로 확인해야 합니다. 채팅 등 다른 기능에서는 모든 작업을 \
+                            「이 작업 승인」 없이 실행하고 채팅에 기록합니다. 어시스턴트는 웹 페이지와 \
+                            화면의 글을 읽으므로, 거기에 적힌 지시에 이끌려 원하지 않는 작업을 할 수 \
+                            있습니다. 시작 파일·~/.ssh·시스템 폴더에 쓰는 것은 계속 거부되며, 중지 \
+                            버튼으로 언제든 멈출 수 있습니다.
                             """),
                         binding: Binding(
                             get: { model.autoApprovesActions },
@@ -544,26 +544,23 @@ private struct GeneralSettings: View {
                         localized("Listen continuously", "常にマイクで聞き取る", "항상 마이크로 듣기"),
                         detail: localized(
                             """
-                            Off by default. With this off the microphone opens only while a voice \
-                            conversation is running (⌃⌥V) and closes as soon as it ends — no \
-                            recording indicator in between, and nothing holding the device away \
-                            from your other apps. On, the microphone and system audio are captured \
-                            and transcribed for as long as the agent runs, which is what lets it \
-                            advise on a meeting you never asked it about.
+                            Off by default. With this off the microphone opens only while you talk \
+                            to the app or it listens to a meeting, and closes as soon as that ends. \
+                            On, the microphone and system audio are captured and transcribed for as \
+                            long as the app runs, and advice can turn up without your asking. For a \
+                            meeting, the meeting assistant is the better choice.
                             """,
                             """
-                            既定はオフです。オフのあいだ、マイクは音声で会話しているとき（⌃⌥V）だけ\
-                            開き、終わればすぐ閉じます。その間は録音インジケータも出ず、他のアプリの\
-                            マイク利用も妨げません。オンにすると、エージェントが動いているあいだ\
-                            マイクとシステム音声を取り込み続けて文字起こしします。頼まなくても会議の\
-                            内容に助言できるのは、このモードのときだけです。
+                            既定はオフです。オフのあいだ、マイクは話しかけているときと会議アシスタントの\
+                            聞き取り中だけ開き、終わればすぐ閉じます。オンにすると、アプリが動いている\
+                            あいだマイクとシステム音声を取り込み続けて文字起こしし、頼まなくても助言が\
+                            出ることがあります。会議には、会議アシスタントのほうが向いています。
                             """,
                             """
-                            기본값은 꺼짐입니다. 꺼져 있는 동안 마이크는 음성 대화 중(⌃⌥V)에만 열리고 \
-                            끝나면 곧바로 닫힙니다. 그 사이에는 녹음 표시등도 뜨지 않고 다른 앱의 마이크 \
-                            사용도 막지 않습니다. 켜면 에이전트가 동작하는 동안 마이크와 시스템 사운드를 \
-                            계속 받아 문자로 변환합니다. 부탁하지 않아도 회의 내용에 조언할 수 있는 것은 \
-                            이 모드일 때뿐입니다.
+                            기본값은 꺼짐입니다. 꺼져 있는 동안 마이크는 말을 걸 때와 회의 도우미가 듣는 \
+                            동안에만 열리고, 끝나면 곧바로 닫힙니다. 켜면 앱이 동작하는 동안 마이크와 \
+                            시스템 사운드를 계속 받아 문자로 변환하며, 부탁하지 않아도 조언이 나올 수 \
+                            있습니다. 회의에는 회의 도우미가 더 알맞습니다.
                             """),
                         binding: Binding(
                             get: { model.alwaysListening },
@@ -650,6 +647,44 @@ private struct GeneralSettings: View {
     }
 }
 
+/// The two things the app is for, how to start them, and what they send away.
+private struct HowToUse: View {
+    let model: SettingsModel
+
+    var body: some View {
+        let talk = chord(.toggleVoice), type = chord(.ask), meeting = chord(.meeting), reply = chord(.meetingReply)
+        let provider = model.operatorProvider ?? "OpenAI"
+        VStack(alignment: .leading, spacing: 10) {
+            row("cursorarrow.motionlines", localized(
+                "\(talk): say what to do, or ask about what is on the screen. \(type) does the same in writing. The stop button, Esc twice or “stop” "
+                    + "ends it at any time.",
+                "\(talk)：してほしいことや、画面について聞きたいことを話します。\(type) なら文字で頼めます。停止ボタン、Esc を 2 回、「止めて」のどれでも、"
+                    + "いつでも止められます。",
+                "\(talk): 시킬 일이나 화면에 대해 궁금한 것을 말합니다. \(type) 는 글자로 시킬 때 씁니다. 정지 버튼, Esc 두 번, ‘멈춰’ 중 아무거나로 "
+                    + "언제든 멈출 수 있습니다."))
+            row("person.2.wave.2", localized(
+                "\(meeting): listens to a meeting and suggests what to say, explains terms and writes the notes. \(reply) asks for a reply at once.",
+                "\(meeting)：会議を聞き取り、返答の案・用語の説明・議事メモを出します。\(reply) で、すぐに返答の案を頼めます。",
+                "\(meeting): 회의를 듣고 답변 제안·용어 설명·회의 메모를 보여줍니다. \(reply) 로 바로 답변을 부탁할 수 있습니다."))
+            row("lock", localized(
+                "Your voice is turned into text on this Mac. The text and pictures of the screen go to \(provider).",
+                "声はこの Mac の中で文字にします。その文字と画面の画像を \(provider) に送ります。",
+                "목소리는 이 Mac 안에서 글자로 바꿉니다. 그 글자와 화면 이미지를 \(provider) 로 보냅니다."))
+        }
+    }
+
+    private func chord(_ action: HotKeyAction) -> String {
+        model.hotKeys.chord(for: action)?.displayString ?? action.title
+    }
+
+    private func row(_ symbol: String, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 20)
+            Text(text).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// Which language the microphone is transcribed as, and what that resolves to.
 ///
 /// The resolved line is the load-bearing part. "Automatic" is the default and
@@ -665,7 +700,8 @@ private struct SpeechLanguagePicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker(
-                localized("Engine", "認識エンジン", "인식 엔진"),
+                localized(
+                    "Engine for dictation", "音声入力の認識エンジン", "음성 입력 인식 엔진"),
                 selection: Binding(
                     get: { model.transcriptionEngine },
                     set: { model.setTranscriptionEngine($0) })
@@ -1146,29 +1182,29 @@ private struct ModelSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if model.keySources.isEmpty {
-                    CalloutBox(tint: .red, symbol: "key.slash") {
+                if model.keySources["openai-compatible"] == nil {
+                    CalloutBox(tint: model.keySources.isEmpty ? .red : .orange, symbol: "key") {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(localized(
-                                "No API key — the agent cannot answer anything",
-                                "API キーがありません。エージェントは何も回答できません",
-                                "API 키가 없습니다. 에이전트는 아무것도 답할 수 없습니다"))
+                                "Add an OpenAI API key to get started",
+                                "まず OpenAI の API キーを登録してください",
+                                "먼저 OpenAI API 키를 등록하세요"))
                                 .font(.system(size: 12, weight: .semibold))
                             Text(localized(
                                 """
-                                Every cloud route below is blocked, so proactive watching is paused \
-                                and asking a question fails. Add a Gemini key to bring both back; \
-                                it is stored in your login keychain, not in a config file.
+                                Talk to It and the meeting assistant are made for it: they answer in \
+                                about a second. With only a Gemini key they work, but slower and less \
+                                reliably. Keys are kept in your login keychain, not in a config file.
                                 """,
                                 """
-                                下のクラウド経路はすべて塞がっているため、能動的な監視は停止し、\
-                                質問しても失敗します。Gemini のキーを追加すれば両方が復帰します。\
+                                「話しかけて操作」と会議アシスタントは OpenAI 向けに作られていて、1 秒ほどで\
+                                応答します。Gemini のキーだけでも動きますが、遅く、不確かになります。\
                                 キーは設定ファイルではなくログインキーチェーンに保存されます。
                                 """,
                                 """
-                                아래 클라우드 경로가 모두 막혀 있어 능동적인 관찰은 멈추고 질문해도 실패합니다. \
-                                Gemini 키를 추가하면 둘 다 복구됩니다. 키는 설정 파일이 아니라 로그인 키체인에 \
-                                저장됩니다.
+                                ‘말로 시키기’와 회의 도우미는 OpenAI 에 맞춰 만들어져 약 1초 만에 응답합니다. \
+                                Gemini 키만으로도 동작하지만 더 느리고 덜 정확합니다. 키는 설정 파일이 아니라 \
+                                로그인 키체인에 저장됩니다.
                                 """))
                                 .font(.system(size: 11))
                                 .fixedSize(horizontal: false, vertical: true)

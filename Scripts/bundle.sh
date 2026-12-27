@@ -97,16 +97,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <!-- These strings are what the user reads in the permission dialogs, so they
        state what is captured and where it goes. -->
   <key>NSMicrophoneUsageDescription</key>
-  <string>Transcribes your speech so the copilot can follow your conversations. With the Apple engine audio stays on this Mac; with the Gemini engine (the default) and in live voice sessions, audio is sent to Google Gemini.</string>
+  <string>Hears what you ask for, and your side of a meeting once you start the meeting assistant. Speech becomes text on this Mac, and the text goes to your AI provider. Live voice conversations and Gemini transcription, if you use them, send the audio itself to Google Gemini.</string>
 
   <key>NSAudioCaptureUsageDescription</key>
-  <string>Captures system audio so the copilot can follow meeting participants. With the Apple engine transcription happens on this Mac; with the Gemini engine (the default), audio is sent to Google Gemini.</string>
+  <string>Hears the other participants once you start the meeting assistant. Speech becomes text on this Mac, and the text goes to your AI provider. Gemini transcription, if you use it, sends the audio itself to Google Gemini.</string>
 
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>Converts captured audio to text using Apple's on-device speech model when the Apple engine is selected.</string>
+  <string>Turns speech into text on this Mac, with Apple's speech model.</string>
 
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Reads text from your focused window when an app exposes no accessibility information. Text is recognized on this Mac; screenshots and extracted text may be sent to your configured AI model provider to answer your requests.</string>
+  <string>Looks at your screen to do what you ask and to answer questions about it. Screenshots, and text read from them, are sent to your AI provider.</string>
 
   <key>NSAppleEventsUsageDescription</key>
   <string>Sends Apple Events to other apps, including System Events, to run AppleScript you have approved or to type text you have approved.</string>

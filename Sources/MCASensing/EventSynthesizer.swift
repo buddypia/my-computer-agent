@@ -437,6 +437,20 @@ public struct EventSynthesizer: Sendable {
         event.postAsAgent()
     }
 
+    /// Scrolls by points at `point`. Positive `down` scrolls down, positive `right` scrolls right.
+    public func scroll(right: Int32, down: Int32, at point: CGPoint) throws {
+        try ensureTrusted()
+        try validateCoordinate(point)
+        try mouseMove(to: point)
+        guard let event = CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -down, wheel2: -right, wheel3: 0
+        ) else { throw SynthesizerError.eventCreationFailed }
+        event.location = point
+        try ensureInputTarget()
+        AgentInputFeedback.report(.scroll(point))
+        event.postAsAgent()
+    }
+
     /// Scrolls a target application process in the background without moving the physical cursor or bringing the app frontmost.
     /// - Parameters:
     ///   - pid: The target application process ID.
@@ -831,6 +845,9 @@ public protocol EventSynthesizing: Sendable {
     func click(at point: CGPoint?, button: MouseButton, clickCount: Int) throws
     func drag(from start: CGPoint, to end: CGPoint) throws
     func scroll(deltaX: Int32, deltaY: Int32, at point: CGPoint?, targetPID: pid_t?) throws
+    /// Scrolls by a distance rather than by wheel clicks, whose size every app picks for
+    /// itself. Positive `down` scrolls down, positive `right` scrolls right.
+    func scroll(right: Int32, down: Int32, at point: CGPoint) throws
     func typeText(_ text: String) throws
     func pressKey(_ key: String) throws
     func releaseAllHeldEvents()
@@ -854,6 +871,13 @@ public extension EventSynthesizing {
 }
 
 extension EventSynthesizer: EventSynthesizing {}
+
+public extension EventSynthesizing {
+    /// For backends that only know wheel clicks: ten points each, the system's own default.
+    func scroll(right: Int32, down: Int32, at point: CGPoint) throws {
+        try scroll(deltaX: right / 10, deltaY: -down / 10, at: point, targetPID: nil)
+    }
+}
 
 /// An EventSynthesizing implementation for non-destructive dry-run evaluations and testing.
 /// Records all requested actions in an in-memory audit log without synthesizing Quartz CGEvents.

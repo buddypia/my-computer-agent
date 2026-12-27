@@ -100,6 +100,25 @@ struct VoiceActivityDetectorTests {
         #expect(detector.noiseFloorDB > quietFloor)
     }
 
+    @Test("a fan that comes on is not endless speech, and the end of speech is found over it")
+    func steadySoundIsNotSpeech() {
+        var detector = VoiceActivityDetector(sampleRate: Self.sampleRate)
+        _ = detector.process(buffer: Self.noise(amplitude: 0.0005, seconds: 1))
+        let fan = detector.process(buffer: Self.noise(amplitude: 0.02, seconds: 6))
+        #expect(fan.count == 2 && fan.first == .speechStarted, "taken for speech once, and not again")
+        #expect(!detector.isSpeaking)
+
+        // Words of 0.4 s with gaps of 0.1 s in which only the fan is heard, for longer than the window.
+        var speech: [Float] = []
+        for word in 0..<8 {
+            speech += Self.noise(amplitude: 0.3, seconds: 0.4, seed: UInt64(word))
+            speech += Self.noise(amplitude: 0.02, seconds: 0.1, seed: UInt64(word))
+        }
+        #expect(detector.process(buffer: speech) == [.speechStarted])
+        let after = detector.process(buffer: Self.noise(amplitude: 0.02, seconds: 0.7))
+        #expect(after.count == 1 && !detector.isSpeaking)
+    }
+
     @Test("frame size follows the sample rate")
     func frameSizeScales() {
         #expect(VoiceActivityDetector(sampleRate: 16_000).frameSampleCount == 480)

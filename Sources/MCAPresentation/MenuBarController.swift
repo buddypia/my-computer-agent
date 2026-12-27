@@ -2,13 +2,10 @@ import AppKit
 import MCACore
 import Observation
 
-/// The status bar item, and the popover it opens.
+/// The status bar item and its menu.
 ///
-/// This is now the agent's primary surface rather than a fallback for the
-/// overlay. Nothing is on screen unless the user clicks the ✨ item, which
-/// makes "always on top of my work" a thing they opt into instead of a thing
-/// they have to find the switch for. Left click opens the popover; right or
-/// control click opens the command menu.
+/// The menu starts with what the app is for, in words: talk to it, write to it, take it
+/// into a meeting. Everything that was there before those is one level down.
 ///
 /// It is also the one control that cannot fail the way the others can: a global
 /// hot key can be lost to another app that registered the same chord first, and
@@ -33,7 +30,14 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     public var onToggleCollapsed: (() -> Void)?
     public var onToggleClickThrough: (() -> Void)?
     public var onToggleFloating: (() -> Void)?
-    public var onAsk: (() -> Void)?
+    public var onTalk: (() -> Void)?
+    public var onType: (() -> Void)?
+    public var onMeeting: (() -> Void)?
+    public var isInMeeting: (() -> Bool)?
+    public var onMeetingNotes: (() -> Void)?
+    /// Whether the last meeting's notes are still there.
+    public var hasMeetingNotes: (() -> Bool)?
+    public var onOpenChat: (() -> Void)?
     public var onSnipScreen: (() -> Void)?
     public var onClearChat: (() -> Void)?
     /// A voice command. Starts that mode, or ends it if it is the one running.
@@ -69,13 +73,7 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         // items that only make sense while the overlay is on screen.
         menu.autoenablesItems = false
 
-        // The menu is attached only for the click that asked for it. Leaving it
-        // on `statusItem.menu` would make *every* click open the menu, which is
-        // what stops a left click from opening the popover.
-        item.button?.target = self
-        item.button?.action = #selector(handleClick)
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-
+        item.menu = menu
         statusItem = item
         refresh()
         track()
@@ -86,13 +84,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         guard let statusItem else { return }
         NSStatusBar.system.removeStatusItem(statusItem)
         self.statusItem = nil
-    }
-
-    /// Opens the menu bar popover, whatever the overlay is doing. The hot key
-    /// for "ask a question" routes here when the overlay is off.
-    public func showPopover() {
-        guard let button = statusItem?.button else { return }
-        popover?.show(relativeTo: button)
     }
 
     /// Shows how many cards arrived while nothing was on screen, so hiding the
@@ -109,24 +100,18 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         button.toolTip = switch (unseen, state.isClickThrough, state.isAlwaysVisible) {
         case (let count, _, _) where count > 0:
             localized(
-                "Copilot — \(count) unread. Click to read.",
-                "Copilot — 未読 \(count) 件。クリックで表示。",
-                "Copilot — 읽지 않음 \(count)건. 클릭하면 표시됩니다.")
+                "Copilot — \(count) unread", "Copilot — 未読 \(count) 件", "Copilot — 읽지 않음 \(count)건")
         case (_, true, _):
             localized(
-                "Copilot — click-through active (⌥⌘X). Click to open, right click for menu.",
-                "Copilot — クリック透過中 (⌥⌘X)。クリックで開く、右クリックでメニュー。",
-                "Copilot — 클릭 통과 활성화 (⌥⌘X). 클릭하면 열리고, 우클릭하면 메뉴가 나옵니다.")
+                "Copilot — clicks pass through the panel (⌥⌘X)",
+                "Copilot — パネルはクリックを素通りさせています (⌥⌘X)",
+                "Copilot — 패널이 클릭을 통과시키는 중 (⌥⌘X)")
         case (_, false, true):
             localized(
-                "Copilot — the panel is on the desktop. Click to open, right click for the menu.",
-                "Copilot — パネルをデスクトップに表示中。クリックで開く、右クリックでメニュー。",
-                "Copilot — 패널을 데스크탑에 표시 중. 클릭하면 열리고, 우클릭하면 메뉴가 나옵니다.")
-        case (_, false, false):
-            localized(
-                "Copilot — running. Click to open, right click for the menu.",
-                "Copilot — 動作中。クリックで開く、右クリックでメニュー。",
-                "Copilot — 실행 중. 클릭하면 열리고, 우클릭하면 메뉴가 나옵니다.")
+                "Copilot — the panel is on the desktop",
+                "Copilot — パネルをデスクトップに表示中",
+                "Copilot — 패널을 데스크탑에 표시 중")
+        case (_, false, false): "Copilot"
         }
     }
 
@@ -147,41 +132,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
                 self?.track()
             }
         }
-    }
-
-    // MARK: - Click routing
-
-    /// Left click reads; right or control click commands.
-    ///
-    /// Two gestures rather than one because they are different intents at
-    /// different frequencies: looking at what the agent found happens many
-    /// times a day, changing how the overlay behaves happens rarely. Putting
-    /// the frequent one behind a menu would cost a click every time.
-    @objc private func handleClick() {
-        guard let button = statusItem?.button else { return }
-        let event = NSApp.currentEvent
-        let wantsMenu = event?.type == .rightMouseUp
-            || event?.modifierFlags.contains(.control) == true
-
-        if wantsMenu || popover == nil {
-            presentMenu()
-        } else {
-            popover?.toggle(relativeTo: button)
-        }
-    }
-
-    /// Shows the command menu from a status item that has no permanent menu.
-    ///
-    /// Assigning `menu` and re-clicking is the supported way to do this: it
-    /// gives the menu the item's highlight and dismissal behaviour, which
-    /// `popUpMenu(_:)` does not. It is cleared straight after so the next left
-    /// click reaches `handleClick` again.
-    private func presentMenu() {
-        guard let statusItem else { return }
-        popover?.close()
-        statusItem.menu = menu
-        statusItem.button?.performClick(nil)
-        statusItem.menu = nil
     }
 
     // MARK: - NSMenuDelegate
@@ -209,6 +159,75 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
+        if state.unseenMessages > 0 {
+            menu.addItem(item(
+                title: localized(
+                    "\(state.unseenMessages) New Notices", "新しいお知らせ \(state.unseenMessages) 件",
+                    "새 알림 \(state.unseenMessages)건"),
+                action: #selector(showPopover)))
+            menu.addItem(.separator())
+        }
+
+        let talking = item(
+            title: localized("Talk to It", "話しかけて操作", "말로 시키기"), action: #selector(talk), hotKey: .toggleVoice)
+        talking.toolTip = localized(
+            "Ask about what is on the screen, or say what to do and it does it with the mouse and keyboard",
+            "画面について聞くことも、頼んだことをマウスとキーボードで代わりにさせることもできます",
+            "화면에 대해 물어보거나, 시킨 일을 마우스와 키보드로 대신 하게 할 수 있습니다")
+        menu.addItem(talking)
+        menu.addItem(item(
+            title: localized("Type a Request…", "文字で頼む…", "글자로 시키기…"), action: #selector(type), hotKey: .ask))
+
+        let isInMeeting = isInMeeting?() == true
+        let meeting = item(
+            title: isInMeeting
+                ? localized("Stop Listening and Write the Notes", "会議アシスタントを終了してメモを作る", "회의 도우미를 끝내고 메모 만들기")
+                : localized("Meeting Assistant…", "会議アシスタント…", "회의 도우미…"),
+            action: #selector(toggleMeeting), hotKey: .meeting)
+        meeting.state = isInMeeting ? .on : .off
+        meeting.toolTip = localized(
+            "Listens to a meeting and suggests what to say, explains terms and takes notes",
+            "会議を聞き取り、返答の案・用語の説明・議事メモを出します",
+            "회의를 듣고 답변 제안·용어 설명·회의 메모를 보여줍니다")
+        menu.addItem(meeting)
+        if hasMeetingNotes?() == true {
+            menu.addItem(item(
+                title: localized("Notes of the Last Meeting…", "前回の会議のメモ…", "지난 회의 메모…"),
+                action: #selector(showMeetingNotes)))
+        }
+
+        menu.addItem(.separator())
+        let chat = item(title: localized("Open the Chat…", "チャットを開く…", "채팅 열기…"), action: #selector(openChat))
+        chat.toolTip = localized(
+            "Long answers, and what the agent noticed on its own",
+            "長い回答や、エージェントが自分で気づいたことはここに届きます",
+            "긴 답변과 에이전트가 스스로 알아챈 내용이 여기로 옵니다")
+        menu.addItem(chat)
+
+        let others = NSMenuItem(title: localized("More", "その他の機能", "기타 기능"), action: nil, keyEquivalent: "")
+        let more = NSMenu()
+        more.autoenablesItems = false
+        addOthers(to: more)
+        others.submenu = more
+        menu.addItem(others)
+
+        menu.addItem(.separator())
+        menu.addItem(item(
+            title: localized("Settings…", "設定…", "설정…"),
+            action: #selector(openSettings),
+            literalKey: ","))
+        menu.addItem(item(
+            title: localized("Permissions…", "アクセス権限…", "접근 권한…"),
+            action: #selector(openPermissions)))
+
+        menu.addItem(.separator())
+        menu.addItem(item(
+            title: localized("Quit Copilot", "Copilot を終了", "Copilot 종료"),
+            action: #selector(quit),
+            literalKey: "q"))
+    }
+
+    private func addOthers(to menu: NSMenu) {
         // The one switch that decides whether anything sits on top of the
         // user's work. Everything below it only matters once it is on, so those
         // items are disabled rather than silently doing nothing.
@@ -272,16 +291,6 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(position)
 
         menu.addItem(.separator())
-
-        let chat = item(
-            title: localized("Open the Chat…", "チャットを開く…", "채팅 열기…"),
-            action: #selector(ask),
-            hotKey: .ask)
-        chat.toolTip = localized(
-            "Everything the agent says lands here, including what it notices on its own",
-            "エージェントの発言は、自分で気づいたことも含めてすべてここに届きます",
-            "에이전트가 하는 말은 스스로 알아챈 것까지 모두 여기로 옵니다")
-        menu.addItem(chat)
 
         let snip = item(
             title: localized("Snip Screen & Explain…", "範囲を選択して説明…", "화면 영역 선택하여 설명…"),
@@ -356,33 +365,16 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             case (true, _): mode.stopCommandTitle
             case (false, _): mode.startCommandTitle
             }
-            // The chord goes on the one item it would actually trigger. ⌃⌥V
-            // repeats the mode last used, and advertising it on both would make
-            // one of the two a lie.
+            // ⌃⌥V ends whichever of the two is running, and starts neither.
             let entry = item(
                 title: title,
                 action: #selector(startVoice(_:)),
-                hotKey: state.voiceMode == mode ? .toggleVoice : nil)
+                hotKey: isCurrent ? .toggleVoice : nil)
             entry.representedObject = mode.rawValue
             entry.state = isCurrent ? .on : .off
             entry.toolTip = mode.detail
             menu.addItem(entry)
         }
-
-        menu.addItem(.separator())
-        menu.addItem(item(
-            title: localized("Settings…", "設定…", "설정…"),
-            action: #selector(openSettings),
-            literalKey: ","))
-        menu.addItem(item(
-            title: localized("Permissions…", "アクセス権限…", "접근 권한…"),
-            action: #selector(openPermissions)))
-
-        menu.addItem(.separator())
-        menu.addItem(item(
-            title: localized("Quit Copilot", "Copilot を終了", "Copilot 종료"),
-            action: #selector(quit),
-            literalKey: "q"))
     }
 
     // MARK: - Actions
@@ -391,7 +383,15 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func toggleCollapsed() { onToggleCollapsed?() }
     @objc private func toggleClickThrough() { onToggleClickThrough?() }
     @objc private func toggleFloating() { onToggleFloating?() }
-    @objc private func ask() { onAsk?() }
+    @objc private func talk() { onTalk?() }
+    @objc private func type() { onType?() }
+    @objc private func toggleMeeting() { onMeeting?() }
+    @objc private func showMeetingNotes() { onMeetingNotes?() }
+    @objc private func openChat() { onOpenChat?() }
+    @objc private func showPopover() {
+        guard let button = statusItem?.button else { return }
+        popover?.show(relativeTo: button)
+    }
     @objc func clearChatAction() {
         guard !state.messages.isEmpty || state.isStreaming else { return }
         NSApp.activate(ignoringOtherApps: true)

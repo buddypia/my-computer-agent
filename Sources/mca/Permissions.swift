@@ -108,9 +108,9 @@ enum Permissions {
                     id: .accessibility,
                     title: ("Accessibility", "アクセシビリティ", "손쉬운 사용"),
                     consequence: (
-                        "Cannot read text from other apps — the agent sees nothing.",
-                        "他のアプリからテキストを読めません。エージェントは何も見えません。",
-                        "다른 앱에서 텍스트를 읽을 수 없습니다. 에이전트는 아무것도 못 봅니다."),
+                        "Cannot click or type for you, and cannot read text from other apps.",
+                        "代わりにクリックや入力ができず、他のアプリの文字も読めません。",
+                        "대신 클릭하거나 입력할 수 없고, 다른 앱의 글자도 읽지 못합니다."),
                     settingsURL:
                         "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
                     listName: (
@@ -123,9 +123,9 @@ enum Permissions {
                     id: .screenCapture,
                     title: ("Screen Recording", "画面収録", "화면 기록"),
                     consequence: (
-                        "No OCR fallback for apps that expose no accessibility tree.",
-                        "アクセシビリティ情報を公開しないアプリで OCR による代替が効きません。",
-                        "손쉬운 사용 정보를 제공하지 않는 앱에서 OCR 대체가 동작하지 않습니다."),
+                        "Cannot see your screen, so it can neither work on it nor answer questions about it.",
+                        "画面が見えないため、操作も、画面についての質問への回答もできません。",
+                        "화면을 볼 수 없어 조작도, 화면에 대한 질문에 답하는 것도 할 수 없습니다."),
                     settingsURL:
                         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
                     listName: (
@@ -138,9 +138,9 @@ enum Permissions {
                     id: .microphone,
                     title: ("Microphone", "マイク", "마이크"),
                     consequence: (
-                        "Cannot hear you — only the other side of a call is transcribed.",
-                        "あなたの声を拾えません。通話相手側しか文字起こしされません。",
-                        "사용자의 목소리를 듣지 못합니다. 통화 상대 쪽만 문자로 변환됩니다."),
+                        "Cannot hear what you ask for, nor your side of a meeting. You can still type.",
+                        "声での依頼も、会議でのあなたの発言も聞こえません。文字での依頼はできます。",
+                        "말로 시킨 것도, 회의에서 하신 말씀도 듣지 못합니다. 글자로는 시킬 수 있습니다."),
                     settingsURL:
                         "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
                     listName: (

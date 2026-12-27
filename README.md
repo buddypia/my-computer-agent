@@ -16,15 +16,16 @@
 
 > **Official Trilingual Support**: English, 日本語 (Japanese), and 한국어 (Korean) are officially supported across the entire app — user interface, speech transcription engines, and AI response generation.
 
-A local-first multimodal desktop copilot for macOS. It watches what is on your
-screen, keeps a searchable history on your own machine, and speaks up only when
-it has something worth saying. It can listen to both sides of your conversations
-too, but only once you ask it to — the microphone is off at launch.
+Tell your Mac what to do, and it does it. MyComputerAgent looks at the screen
+you are looking at, understands what you say about it, and carries it out with
+the mouse and the keyboard, in whatever app is open. In a meeting it listens
+along, gives you words to say when you are asked something, explains the jargon
+and writes the notes.
 
 Native Swift, because the capabilities this needs — reading another app's
 accessibility tree, tapping system audio output, hardware echo cancellation, a
-click-through window that floats over full-screen apps — have no equivalent in
-a browser or an Electron shell.
+panel that floats over full-screen apps without taking the keyboard — have no
+equivalent in a browser or an Electron shell.
 
 ---
 
@@ -32,14 +33,16 @@ a browser or an Electron shell.
 
 | | |
 |---|---|
+| **Does it for you** | Press ⌃⌥V and say it: "reply that three o'clock is fine", "move this to Friday", "what does this error mean?" — or ⌥Space, and type it. It works in any app, usually makes its first move two to three seconds after your last word, and can be corrected or stopped at any moment. It asks before it sends, deletes, installs, allows or runs something. See [Talk to It](#talk-to-it). |
+| **Helps in meetings** | Press ⌃⌥M. It hears you through the microphone and the others through what your Mac plays, suggests what to answer when you are asked something, looks up technical terms, and leaves you with decisions and to-dos. No bot joins the call. See [Meeting assistant](#meeting-assistant). |
 | **Sees** | Reads the focused window's accessibility tree on OS events (focus change, window title change, typing pause). Falls back to on-device Vision OCR for canvas-drawn apps. Never polls at a frame rate. |
-| **Acts** | Autonomous native GUI control (clicks, typing, key combinations, AppleScript execution) using CoreGraphics event synthesis coupled with accessibility inspection (`AXUIElement`). Ultra-low latency UI grounding powered by TypeSafe AI (Jev System One model, <200ms) with seamless offline/unkeyed semantic local fallback. Safe execution available from the built-in Copilot, CLI (`mca act`), and external MCP clients. |
-| **Hears** | Captures your microphone with hardware AEC and the system audio output through a CoreAudio process tap — no virtual audio driver. Two separate channels, so "you" and "everyone else" stay distinct. **Nothing is captured at launch:** the microphone opens for a voice conversation (⌃⌥V) and closes when it ends. Continuous capture is a switch in ✨ ▸ Settings ▸ General ▸ Audio. |
-| **Transcribes** | Dual-engine transcription: Apple's on-device `SpeechAnalyzer` for 100% private local recognition, or **Gemini Hydrogen batch audio transcription** for state-of-the-art multilingual accuracy, homophone disambiguation, and verbal filler cleanup. Audio never leaves the machine when on the Apple engine. |
-| **Talks** | Two buttons, not a mode picker. The microphone is **Dictation**: transcribed on this Mac, then handed to the same chat model a typed question goes to. The waveform beside it is **Live conversation**: Gemini hears you and answers out loud over one socket, and searches the web when it needs something current. Either way, what the microphone heard is drawn across the bottom of the screen you are working on, in type sized for that display. |
+| **Acts for other tools** | Autonomous native GUI control (clicks, typing, key combinations, AppleScript execution) using CoreGraphics event synthesis coupled with accessibility inspection (`AXUIElement`). Ultra-low latency UI grounding powered by TypeSafe AI (Jev System One model, <200ms) with seamless offline/unkeyed semantic local fallback. Safe execution available from the built-in Copilot, CLI (`mca act`), and external MCP clients. |
+| **Hears** | Captures your microphone with hardware AEC and the system audio output through a CoreAudio process tap — no virtual audio driver. Two separate channels, so "you" and "everyone else" stay distinct. **Nothing is captured at launch:** the microphone opens while you talk to it or it listens to a meeting, and closes when that ends. Continuous capture is a switch in ✨ ▸ Settings ▸ General ▸ Audio. |
+| **Transcribes** | Talk to It and the meeting assistant always turn speech into text on this Mac. Dictation and continuous listening have two engines: Apple's on-device `SpeechAnalyzer` for 100% private local recognition, or **Gemini Hydrogen batch audio transcription** for state-of-the-art multilingual accuracy, homophone disambiguation, and verbal filler cleanup. Audio never leaves the machine when on the Apple engine. |
+| **Talks** | Two more voice features, under ✨ ▸ **More**. The microphone is **Dictation**: transcribed on this Mac, then handed to the same chat model a typed question goes to. The waveform beside it is **Live conversation**: Gemini hears you and answers out loud over one socket, and searches the web when it needs something current. Either way, what the microphone heard is drawn across the bottom of the screen you are working on, in type sized for that display. |
 | **Remembers** | SQLite with FTS5, plus on-device query expansion so you can search by meaning rather than exact wording. |
 | **Advises** | An on-device model screens every scan and stays silent by default; only what clears that gate reaches a cloud model. Switch **Watch my screen** on in the chat and it also looks at the screen itself on a timer — a picture, not just text — and speaks only when it sees a mistake, an error or a faster way. Off by default, and off again on every launch. |
-| **Shows** | A chat window one click from the ✨ item or ⌥Space, where answers and the agent's own observations land in one thread. Also a menu bar popover, and — when you ask for it — a floating `NSPanel` that is visible over full-screen apps, never steals focus from your editor, and can optionally let clicks pass straight through. |
+| **Shows** | A chat window, from the ✨ menu, where answers and the agent's own observations land in one thread. And — when you ask for it — a floating `NSPanel` that is visible over full-screen apps, never steals focus from your editor, and can optionally let clicks pass straight through. |
 | **Shares** | Exposes your context and GUI automation tool suite (`computer`, `click_element`, `run_applescript`, `inspect_ui_elements`, `typesafe_act`) to other agents (Claude Code, Codex, Cursor, …) as an MCP server — `computer` can return a screenshot, so a client can look, act and check like Cursor's Computer Use. Tools that act on your Mac or browser are refused over MCP unless you set `"mcpAllowDangerousTools": true` in `config.json`, or start `mca mcp --computer-use`, which allows the screen and the mouse and keyboard only. |
 
 ---
@@ -48,7 +51,8 @@ a browser or an Electron shell.
 
 - macOS 26 or later, Apple Silicon
 - Xcode 26.6+ / Swift 6.2+
-- Optional: a Gemini, Anthropic, OpenAI-compatible, or TypeSafe AI API key. Without one, recording, search, and local semantic GUI grounding operate normally.
+- An [OpenAI API key](https://platform.openai.com/api-keys) for Talk to It and the meeting assistant. With only a Gemini or Anthropic key both work, but more slowly and less reliably.
+- Optional: a Gemini, Anthropic or TypeSafe AI API key for the other features. Without any key, recording, search, and local semantic GUI grounding operate normally.
 
 ## Build
 
@@ -95,12 +99,15 @@ from a terminal:
    the agent with nothing. macOS also only prompts once per app identity; after
    that it is System Settings ▸ Privacy & Security, and the Permissions tab
    deep-links to the right pane and updates live as you flick each switch.
-2. **Models & Keys** — paste a Gemini key. It is encrypted before it is stored
+2. **Models & Keys** — paste an OpenAI key. It is encrypted before it is stored
    (see below), written by the app itself so the app owns the keychain item and
    reads it back without an "allow access?" dialog. Adding a key takes effect
    immediately; there is no need to relaunch.
 
-`mca auth set gemini` still works, but the item then belongs to the CLI binary
+Then press ⌃⌥V and ask about whatever is on your screen. The first time, macOS
+may have to download the speech model for your language; the pill says so.
+
+`mca auth set openai-compatible` still works, but the item then belongs to the CLI binary
 and macOS interposes a permission dialog the first time the app reads it — easy
 to miss from a background agent, and indistinguishable from having no key.
 
@@ -146,10 +153,76 @@ ad-hoc avoids this; `Scripts/bundle.sh` picks one up automatically.
 build/MyComputerAgent.app/Contents/MacOS/mca doctor   # same report, read-only
 ```
 
+## Talk to It
+
+`⌃⌥V` to speak, `⌥Space` to type, or ✨ ▸ **Talk to It**. A pill appears at the
+top of the screen. The app you are working in keeps the keyboard.
+
+- **Say what you want done, or ask about what you see.** "This" and "here" mean
+  what the pointer is on, or what is selected. Ask where something is and it
+  draws a frame around it instead of clicking.
+- **Keep talking.** The microphone stays on: the next sentence corrects or
+  continues what it is doing, and it remembers the conversation for ten minutes
+  after the pill is gone.
+- **Stop it** with the button on the pill, `Esc` twice, `⌃⌥V` or the word
+  "stop". Using the mouse or the keyboard yourself stops it as well: your hand
+  always comes first.
+- **It asks first** before it sends, publishes, deletes, installs, allows or
+  runs something. Say yes or click it. A payment can only be confirmed with a
+  click. In auto mode (Settings ▸ General ▸ Approval) a countdown of a few
+  seconds takes the place of the question, except for payments.
+- **It leaves some things to you.** It does not type into password fields, and
+  it neither sees nor touches password managers and the apps you exclude.
+
+What leaves the Mac: a picture of the display you are using, or of another one the
+task is on, each time it looks;
+the name of the app and window in front; what the pointer is on; the text you
+have selected; your words, as text; and the notes of the meeting you are in or
+have just left, when you ask about it. They go to OpenAI, or to the provider
+whose key you did add. **The first picture is sent when the pill opens, and
+another when you start to speak,** so that it can begin the moment you finish.
+Your voice itself never leaves the Mac.
+
+## Meeting assistant
+
+`⌃⌥M`, or ✨ ▸ **Meeting Assistant…**. It works with whatever plays through your
+Mac — Zoom, Meet, Teams, a phone call on speaker — or, set to **In one room**,
+with everybody around one microphone. Nothing joins the call.
+
+- **You could say** — when the others ask you something, words to answer with
+  appear within about a second and a half. It says only what the conversation
+  supports; what it does not know, it suggests you check. Asked for your opinion,
+  you also get how such a question is usually decided, marked as general advice.
+  `⌃⌥R` or **What do I say?** asks for them at any time.
+- **Terms** — jargon you are unlikely to know is explained as it comes up, then
+  checked on the web and given a source.
+- **So far** and **Ask** — where the talk stands, and what would be worth asking.
+- **The notes** — decisions, to-dos, open questions and terms, when you end it.
+  Copy them where you need them, or have Talk to It use them: "put the deadlines
+  from the meeting into my calendar". They are kept in memory only, until the
+  next meeting starts or the app quits.
+
+Tell it who you are in **About you and the meeting**. With your name and your
+job it can tell a question for you from one for somebody else.
+
+Speech becomes text on this Mac. The text goes to your AI provider, with one
+picture of the screen when the talk is about something on it. Audio is neither
+stored nor sent. Nothing said in a meeting can make the app do anything:
+while one is running, Talk to It takes requests in writing only.
+
+Tell the others first — some places and companies require their consent. The
+panel has a notice ready to paste into the chat of the call. Do not count on the
+panel being invisible when you share your screen: some tools do capture it.
+
+Anything else your Mac plays during a meeting is heard as the others, so pause
+the music.
+
 ## Commands
 
 ```
 mca run       Start the copilot and floating overlay (default)
+mca operate   Have it do something on the screen: mca operate "<what to do>"
+mca meeting   Run the meeting assistant on a recording, a transcript or live sound
 mca doctor    Check permissions, models, storage and routing
 mca listen    Capture and transcribe for N seconds, printing both channels
 mca capture   Read the focused window once and print what was extracted
@@ -165,8 +238,9 @@ mca reset-permissions
 
 ## The chat window
 
-`⌥Space`, the **Chat** button on either surface, or ✨ ▸ **Open the Chat…**. It
-opens centred, in front, with the caret already in the field.
+The **Chat** button on the panel, or ✨ ▸ **Open the Chat…**. It opens centred,
+in front, with the caret already in the field. Long answers and what the agent
+noticed on its own end up here.
 
 It is deliberately not an application-modal window. `NSApp.runModal` would give
 the dimmed must-answer-this feel, and it would also stop the run loop the agent
@@ -260,38 +334,32 @@ would hand the agent a hall of mirrors instead of a screen.
 
 ## The menu bar item
 
-There is no Dock icon, so the ✨ status item is the app — and by default it is
-also where the agent's output lives.
+There is no Dock icon, so the ✨ status item is the app. A click opens the menu:
+**Talk to It**, **Type a Request…** and **Meeting Assistant…** first, then the
+chat, and everything else under **More**.
 
-- **Left click** opens the copilot panel as a popover under the status item:
-  cards, the question field, and whatever is currently broken. Click anywhere
-  else and it closes. Nothing is left covering your work. Hovering a card shows
-  a ✕ that dismisses it — the panel is a ring of six and used to have no way out
-  of a card except waiting for five more to push it off. Dismissing is not
-  deleting: the same text stays in the chat, which is the surface built for
-  keeping things.
-- **Right click** (or ⌃-click) opens the commands.
+The button shows a count when cards arrive while nothing is on screen, and puts
+a failed subsystem at the top of the menu.
 
-The button shows a count when cards arrive while the panel is closed, and puts a
-failed subsystem at the top of the menu.
+Under **More**, for the panel with the agent's own observations:
 
-- **Keep Overlay On Screen** — off by default. On, the panel becomes a real
-  floating window in a screen corner instead of a popover. An always-on-top
+- **Show the Panel on the Desktop** — off by default. On, the panel becomes a
+  real floating window in a screen corner instead of a popover. An always-on-top
   window over someone else's work is something you ask for, not something you
-  have to find the switch for.
-- **Float Above Other Windows** — off, the overlay behaves like an ordinary
+  have to find the switch for. Hovering a card shows a ✕ that dismisses it; the
+  same text stays in the chat.
+- **Keep in Front of Other Windows** — off, the overlay behaves like an ordinary
   window and the frontmost app covers it.
-- **Collapse to Pill** — shrinks it to a small title bar.
-- **Click-Through** — off by default. On, it is `ignoresMouseEvents` at the
+- **Collapse to a Bar** — shrinks it to a small title bar.
+- **Let Clicks Pass Through** — off by default. On, it is `ignoresMouseEvents` at the
   window level, which is genuinely whole-window: *every* click on the overlay
   goes to the app behind it, including the ones aimed at its own buttons and
   question field. That is the right behaviour for a read-only heads-up display
   and the wrong one for anything you want to click, so it is now opt-in.
 - **Position** — top/bottom, left/right. Dragging the overlay works too, and the
   dragged position is what gets remembered.
-- **Settings…** / **Permissions…** / **Quit Copilot**.
 
-The last four apply to the floating overlay, so they are dimmed while it is off.
+The last four apply to the floating panel, so they are dimmed while it is off.
 Every one of these persists across launches. Opening the app a second time
 reopens Settings rather than doing nothing.
 
@@ -308,7 +376,8 @@ to set separately:
   appended to every system prompt rather than a translation pass, so code blocks
   survive and no second request is spent.
 
-**Engine** — choose between two transcription engines:
+**Engine for dictation** — Talk to It and the meeting assistant always recognise
+speech on this Mac. For dictation and continuous listening there are two engines:
 
 - **Gemini Hydrogen (Cloud / High Accuracy)**: Uses Google's Gemini Hydrogen multimodal AI to transcribe audio in fast batches. It provides state-of-the-art accuracy, contextually resolves difficult homophones (especially in Japanese and Korean technical vocabulary), and cleans up verbal fillers and hesitations.
 - **macOS (On-Device / Private)**: Apple's on-device `SpeechAnalyzer`. Audio never leaves your Mac, ensuring 100% offline privacy.
@@ -343,20 +412,19 @@ surface with one language.
 
 ### Shortcuts
 
-Defaults: `⌥Space` ask · `⌥⌘H` overlay on/off · `⌥⌘J` collapse/expand ·
-`⌥⌘X` click-through · `⌃⌥V` voice session · `⌥⌘W` watch this window.
-
-`⌥Space` opens the chat window with the caret in the field, whatever the
-overlay is doing.
+Defaults: `⌃⌥V` talk to it, or stop it · `⌥Space` type a request · `⌃⌥M` meeting
+assistant on/off · `⌃⌥R` what do I say? (in a meeting) · `Esc` twice stops it ·
+`⌥⌘H` panel on/off · `⌥⌘J` collapse/expand · `⌥⌘X` click-through ·
+`⌥⌘W` watch this window.
 
 `⌥⌘W` pins the watch to the window you are in and starts watching if it was
 off, so "keep an eye on this" is one keypress rather than a switch and a
 button. `⌘W` still closes windows everywhere — the option key is part of the
 chord, and `RegisterEventHotKey` matches the whole thing.
 
-The two voice modes are two buttons — a microphone for **Dictation**, a waveform
-for **Live conversation** — in the chat toolbar, on the panel and in the ✨
-menu. Pressing one starts it, pressing it again ends it, and pressing the other
+The two older voice modes are two buttons — a microphone for **Dictation**, a
+waveform for **Live conversation** — in the chat toolbar, on the panel and under
+✨ ▸ **More**. Pressing one starts it, pressing it again ends it, and pressing the other
 mid-session switches. There is no mode setting, because the button *is* the
 mode; a picker in front of one button made starting to talk two decisions deep,
 and left the interface claiming a mode while the user was looking for a
@@ -365,11 +433,9 @@ choosing between them, since what actually differs is what leaves the machine:
 live streams your microphone to Google, dictation transcribes here and sends
 only the text.
 
-`⌃⌥V` has no mode of its own — it starts whichever of the two you used last, and
-ends it. The ✨ menu shows the chord on that one item, so it never advertises a
-shortcut that would do something else.
+While either of them is running, `⌃⌥V` ends it.
 
-All five are rebindable in **Settings ▸ Shortcuts**, and that tab exists because
+All but `Esc` are rebindable in **Settings ▸ Shortcuts**, and that tab exists because
 the failure mode is invisible otherwise. `RegisterEventHotKey` claims a chord
 system-wide for whichever application asked for it first and reports nothing to
 anyone else — the key combination simply stops doing anything. The Shortcuts tab
@@ -405,19 +471,61 @@ the panel still show the same text.
 
 ## Architecture
 
-Seven SwiftPM targets, dependencies strictly one-directional:
+Eight SwiftPM targets and the app, dependencies strictly one-directional:
 
 ```
 mca (composition root)
  ├── MCAPresentation   NSPanel HUD, SwiftUI, global hot keys
  ├── MCAInterop        MCP server / client
  ├── MCARealtime       Gemini Live voice session, with server-side web search
- ├── MCAReasoning      provider abstraction, routing, tools, agent
+ ├── MCAReasoning      operator, meeting assistant, provider abstraction, routing, tools, agent
  ├── MCAMemory         SQLite + FTS5, hybrid retrieval
  ├── MCAPerception     VAD, on-device STT, Vision OCR
  ├── MCASensing        ScreenCaptureKit, AXUIElement, CoreAudio tap, VPIO
  └── MCACore           value types, health registry, ring buffer
 ```
+
+### How Talk to It works
+
+```
+microphone ─ SpeechListener ─ words ─┐
+                                     ├─ OperatorSession ─ MacDesktop ─ mouse, keyboard
+screen ─ ScreenObserver ─ picture ───┘        │
+        ▲                                     └─ OpenAIResponsesSocket (one connection, kept open)
+        └──────────── looks again once the screen has settled ◀─────────┘
+```
+
+- **Ears.** `SpeechListener` ends a sentence after 0.3 s of silence and tells
+  Apple's recogniser to settle, which on its own takes more than a second. Steady
+  noise and music do not keep a sentence open.
+- **One step at a time.** The model sees one picture, calls one tool, and gets
+  the next picture back once the screen has stopped changing. Only the latest
+  picture is kept; on our test tasks that was both faster and more reliable than
+  sending more of them.
+- **One connection.** The Responses API stays open over a WebSocket, and the first
+  turn is sent ahead while you are still talking. `gpt-6.1-terra` decides on a step
+  in about 1.5 s; acting and waiting for the screen to settle take up to another
+  second. The smaller `gpt-6-luna` was twice as fast and misread about one task in eight,
+  so it only writes the short texts of the meeting assistant.
+- **Facts, not only pictures.** After every input the model is told what the field
+  it used now contains, or whether the switch is on. It is also told when it goes
+  round in circles or is about to send the same thing twice.
+- **Two opinions on danger.** The model states the effect of every input, and
+  `OperatorActionFacts` judges the same input from the button under the pointer,
+  the key and the app. The worse of the two decides whether to ask.
+- **Without an OpenAI key**, `RoutedOperatorModel` runs the same loop on whichever
+  other model can see.
+
+### How the meeting assistant works
+
+Two `SpeechListener`s — the microphone, and a process tap of everything else the
+Mac plays — write into one `MeetingTranscript`, which drops what the microphone
+picked up from the speakers. `MeetingTrigger` decides without a model when it is
+worth asking one: after a question and a pause, unless you are already answering.
+`MeetingAdvisor` then writes the reply, a term or the notes, each on its own, so
+none of them holds up another. It may also decide that no reply is needed.
+
+### Constraints
 
 Three constraints drove the shape. See
 [`docs/architecture_v2_design_proposals.md`](docs/architecture_v2_design_proposals.md)
@@ -485,8 +593,10 @@ MyComputerAgent is built on a strict **Zero-Trust, Local-First** security and pr
 - **Secure Text Field Protection**: `AXSecureTextField` contents (passwords, PINs) are never read or processed.
 - **In-Flight PII & Token Redaction**: In-flight UI text is automatically scrubbed with regex sanitizers to mask API keys, bearer tokens, and credit card numbers before any data reaches AI models.
 - **Self-Inspection Guard**: The agent refuses to inspect its own PID or windows (`sharingType = .none`), preventing UI recursion or hallucination loops.
-- **Microphone Off at Launch**: The microphone is never open at startup. It opens only during explicit voice sessions (⌃⌥V) and closes immediately when finished.
-- **On-Device By Default**: All audio and screen observation paths transcribe locally on-device by default (`SpeechAnalyzer` / Vision OCR); data is never transmitted to cloud models without explicit user interaction.
+- **Microphone Off at Launch**: The microphone is never open at startup. It opens while you talk to the app or it listens to a meeting, and closes when that ends.
+- **What Talk to It sends out**: Pictures of the display you are using (from the moment the pill opens), the front app and window, what the pointer is on, the selected text, the end of what is in a field it has just used and your words as text, to OpenAI or the provider you configured. OpenAI is asked not to store them (`store: false`). Speech is recognised on this Mac.
+- **What the meeting assistant sends out**: The transcript as text, what you wrote about yourself, and one picture of the screen when the talk is about something on it. No audio. Nothing is written to disk.
+- **What dictation and continuous listening send out**: With the Gemini engine, which is the default when a Gemini key is stored, the audio goes to Google. With the macOS engine it stays on this Mac.
 - **What GUI decisions send out**: With a TypeSafe key stored and no local EmbeddingGemma model configured, GUI decisions use TypeSafe Jev. Cloudflare Workers AI (Clef) is opt-in through `MCA_SYSTEM_ONE=clef` (or `clef-flash`): it sends the request text, the front app's name and the on-screen candidates (labels and coordinates) to Cloudflare, and adds a screenshot of the selected window or the display, scaled to 768 px, when text alone is not enough. With neither, decisions stay on this Mac.
 - **Stdio-Only MCP Server**: The MCP server runs over standard I/O (stdio) for local tools; it never opens unauthenticated network ports on your machine.
 
@@ -539,6 +649,8 @@ model scores separate.
 - Apple Intelligence must be enabled for the on-device triage gate. Without it,
   triage falls back to a cloud model and running cost rises substantially;
   `mca doctor` says so.
+- Talk to It operates what is on the screen, like a person would. It is slower than an integration made for one app, and an app that draws tiny or unusual controls can defeat it.
+- The meeting assistant hears one language at a time; choose it in the panel. Names and technical terms are sometimes misheard.
 - Speaker separation is per-channel (you vs. everyone else). Distinguishing
   multiple remote speakers needs a diarization model; `AudioChannelPipeline` has
   the seam for it.

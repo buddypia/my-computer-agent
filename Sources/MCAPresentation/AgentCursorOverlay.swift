@@ -154,6 +154,7 @@ public final class AgentCursorModel {
 public final class AgentCursorOverlay {
     private let log = Logger(subsystem: "com.buddypia.mca", category: "AgentCursor")
     private let isAgentBusy: @MainActor () -> Bool
+    private let isStopShownElsewhere: @MainActor () -> Bool
     private let onStop: @MainActor () -> Void
     public let model = AgentCursorModel()
 
@@ -165,8 +166,14 @@ public final class AgentCursorOverlay {
     private var screenObserver: NSObjectProtocol?
     private var monitors: [Any] = []
 
-    public init(isAgentBusy: @escaping @MainActor () -> Bool, onStop: @escaping @MainActor () -> Void) {
+    /// - Parameter isStopShownElsewhere: whether another surface already has a stop button and
+    ///   listens for Escape. Two of each would disagree about what they stop.
+    public init(
+        isAgentBusy: @escaping @MainActor () -> Bool, isStopShownElsewhere: @escaping @MainActor () -> Bool = { false },
+        onStop: @escaping @MainActor () -> Void
+    ) {
         self.isAgentBusy = isAgentBusy
+        self.isStopShownElsewhere = isStopShownElsewhere
         self.onStop = onStop
     }
 
@@ -225,8 +232,10 @@ public final class AgentCursorOverlay {
         hideWork = nil
         if screenPanels.isEmpty { buildPanels() }
         for panel in screenPanels { panel.orderFrontRegardless() }
-        stopPanel?.orderFrontRegardless()
-        installMonitors()
+        if !isStopShownElsewhere() {
+            stopPanel?.orderFrontRegardless()
+            installMonitors()
+        }
         model.isVisible = true
         ticker?.invalidate()
         ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -406,7 +415,7 @@ public final class AgentCursorOverlay {
 
 /// A borderless panel that never takes key focus away from the app the agent
 /// is operating, never shows in screenshots and follows the user across Spaces.
-private final class OverlayPanel: NSPanel {
+class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
@@ -424,13 +433,13 @@ private final class OverlayPanel: NSPanel {
 
 /// A click on a panel that is not key goes straight to the button instead of
 /// being spent on focusing the window.
-private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 // MARK: - Views
 
-private enum AgentCursorStyle {
+enum AgentCursorStyle {
     static let gradient = LinearGradient(
         colors: [Color(red: 0.36, green: 0.42, blue: 1.0), Color(red: 0.66, green: 0.33, blue: 0.97),
                  Color(red: 0.96, green: 0.38, blue: 0.62)],

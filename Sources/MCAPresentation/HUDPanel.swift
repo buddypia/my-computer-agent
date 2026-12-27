@@ -219,10 +219,9 @@ public final class HUDPanel: NSObject, NSWindowDelegate {
 
     // Deliberately no `focusForInput()` any more. It used to be where ⌥Space
     // landed — bring the panel forward, turn click-through off, take key focus
-    // — and it is now the wrong answer to that request: asking a question opens
-    // `ChatWindow`, which is built for a conversation rather than for one line
-    // under a list of cards. The panel's own field still works for anyone who
-    // has the panel on the desktop and clicks into it.
+    // — and it is now the wrong answer to that request, which opens the operator's
+    // own field over whatever the user is working in. The panel's own field still
+    // works for anyone who has the panel on the desktop and clicks into it.
 
     // MARK: - NSWindowDelegate
 

@@ -48,6 +48,10 @@ case "ask":
     runBlocking { await runAsk(question: rest.joined(separator: " ")) }
 case "act":
     runBlocking { await ActCommand.run(rest) }
+case "meeting":
+    MainActor.assumeIsolated { MeetingCommand.run(rest) }
+case "operate":
+    MainActor.assumeIsolated { OperateCommand.run(rest) }
 case "browser":
     runBlocking { await BrowserCommand.run(rest) }
 case "search":
@@ -503,6 +507,8 @@ func printUsage() {
           reset-permissions
                     Clear this app's TCC grants so macOS prompts again
           ask       Ask a one-shot question with current desktop context
+          operate   Have it do something on the screen: mca operate "<what to do>"
+          meeting   Run the meeting assistant on recordings or a transcript
           act       Execute desktop actions (--goal, --autonomous, --dry-run)
           browser   Drive a browser: navigate, snapshot (refs), click/fill/press, act/extract
           search    Search recorded history
@@ -514,27 +520,24 @@ func printUsage() {
         Global Options:
           --debug, -d   Enable verbose diagnostic logging (also via MCA_DEBUG=1)
 
-        The agent lives in the ✨ menu bar item. Left click opens its panel;
-        right click opens the commands. Nothing sits on top of your work unless
-        you turn on "Show the Panel on the Desktop".
-
-        The microphone is not opened at launch. It comes up for a voice
-        conversation (⌃⌥V) and closes when the conversation ends. To capture
-        and transcribe continuously instead, turn on "Listen continuously" in
-        ✨ ▸ Settings ▸ General ▸ Audio.
+        The app lives in the ✨ menu bar item. Its menu has every command.
 
         Default hot keys while running:
-          ⌥Space   ask a question      ⌥⌘X  let clicks pass through
+          ⌃⌥V      talk to it: ask about the screen, or say what to do
+          ⌥Space   the same, in writing
+          ⌃⌥M      meeting assistant on/off
+          ⌃⌥R      what do I say now? (during a meeting)
+          Esc Esc  stop whatever it is doing
           ⌥⌘H      panel on/off        ⌥⌘J  collapse/restore the panel
-          ⌃⌥V      talk to the agent
+          ⌥⌘X      let clicks pass through the panel
 
-        All five are rebindable in ✨ ▸ Settings ▸ Shortcuts, which is also
+        All but Esc are rebindable in ✨ ▸ Settings ▸ Shortcuts, which is also
         where a chord another app already owns is reported — macOS gives a
         chord to whoever registered it first and tells nobody.
 
-        The ✨ menu bar item does the same, plus keeping the panel in front of
-        other windows, moving it to another corner, API keys, permissions and
-        quitting. Every one of those choices persists across launches.
+        The microphone is opened only while you talk to it or it listens to a
+        meeting. To capture and transcribe continuously instead, turn on
+        "Listen continuously" in ✨ ▸ Settings ▸ General ▸ Audio.
         """)
 }
 
@@ -584,14 +587,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        // Synchronous wait: the process is going away and the audio taps must
-        // be torn down before it does, or CoreAudio leaks the aggregate device.
-        let semaphore = DispatchSemaphore(value: 0)
+    /// The audio taps are torn down before the process goes, or CoreAudio keeps their devices.
+    ///
+    /// Later rather than now: waiting for it on the main thread would keep it from happening.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task { @MainActor in
             await copilot.stop()
-            semaphore.signal()
+            sender.reply(toApplicationShouldTerminate: true)
         }
-        _ = semaphore.wait(timeout: .now() + 3)
+        // Whichever is first ends the process.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }

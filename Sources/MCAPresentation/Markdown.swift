@@ -310,13 +310,13 @@ public struct MarkdownText: View {
     @ViewBuilder private func view(_ block: MarkdownBlock) -> some View {
         switch block {
         case let .heading(level, text):
-            Text(inline(text))
+            Text(Self.inline(text, size: size))
                 .font(.system(size: size + (level <= 2 ? 3 : 1), weight: .semibold))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
         case let .paragraph(text):
-            Text(inline(text))
+            Text(Self.inline(text, size: size))
                 .font(.system(size: size))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -328,7 +328,7 @@ public struct MarkdownText: View {
                         Text(item.marker)
                             .font(.system(size: size - 1, design: .monospaced))
                             .foregroundStyle(.secondary)
-                        Text(inline(item.text))
+                        Text(Self.inline(item.text, size: size))
                             .font(.system(size: size))
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
@@ -345,7 +345,7 @@ public struct MarkdownText: View {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(Color.secondary.opacity(0.4))
                     .frame(width: 2)
-                Text(inline(text))
+                Text(Self.inline(text, size: size))
                     .font(.system(size: size))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -357,7 +357,7 @@ public struct MarkdownText: View {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
                 GridRow {
                     ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
-                        Text(inline(cell))
+                        Text(Self.inline(cell, size: size))
                             .font(.system(size: size - 1, weight: .semibold))
                     }
                 }
@@ -365,7 +365,7 @@ public struct MarkdownText: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            Text(inline(cell))
+                            Text(Self.inline(cell, size: size))
                                 .font(.system(size: size - 1))
                                 .textSelection(.enabled)
                         }
@@ -384,7 +384,7 @@ public struct MarkdownText: View {
     /// `failurePolicy: .returnPartiallyParsedIfPossible` and the `catch` are the
     /// same guarantee said twice: whatever the model wrote, something legible is
     /// drawn. An unclosed `[` must not cost the user their answer.
-    private func inline(_ text: String) -> AttributedString {
+    static func inline(_ text: String, size: CGFloat) -> AttributedString {
         var attributed: AttributedString
         do {
             attributed = try AttributedString(
