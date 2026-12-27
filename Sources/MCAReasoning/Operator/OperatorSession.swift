@@ -625,18 +625,8 @@ public actor OperatorSession {
         switch error {
         case let failure as OperatorFailure: failure
         case let error as ScreenCapturer.CaptureError: .screenUnavailable(error.description)
-        case let error as LanguageModelError: failure(for: error)
+        case let error as LanguageModelError: OperatorFailure(error)
         default: .other(error.localizedDescription)
-        }
-    }
-
-    private static func failure(for error: LanguageModelError) -> OperatorFailure {
-        switch error {
-        case .missingCredentials: .noKey
-        case .http(let status, _) where status == 401 || status == 403: .badKey
-        case .http(let status, _) where status == 402: .outOfCredit
-        case .transport(let message): .offline(message)
-        default: .other(error.description)
         }
     }
 }

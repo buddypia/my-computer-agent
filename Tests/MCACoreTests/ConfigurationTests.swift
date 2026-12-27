@@ -178,7 +178,7 @@ struct RoutingPolicyTests {
     func legacyGeminiModelsAreMigrated() throws {
         var old = AgentConfiguration()
         old.routing.routes[.answer] = ModelRef(
-            provider: "gemini", model: "gemini-3.8-flash", reasoningLevel: .low)
+            provider: "gemini", model: "gemini-4-hydrogen", reasoningLevel: .low)
         old.routing.routes[.vision] = ModelRef(provider: "gemini", model: "gemini-2.5-pro")
         old.routing.fallbacks[.triage] = [
             ModelRef(provider: "gemini", model: "gemini-3.8-flash", reasoningLevel: .minimal)
@@ -188,10 +188,10 @@ struct RoutingPolicyTests {
         let decoded = try JSONDecoder().decode(AgentConfiguration.self, from: data)
 
         #expect(decoded.routing.routes[.answer] == ModelRef(
-            provider: "gemini", model: "gemini-4-hydrogen", reasoningLevel: .low))
-        #expect(decoded.routing.routes[.vision]?.model == "gemini-4-hydrogen")
+            provider: "gemini", model: "gemini-helium", reasoningLevel: .low))
+        #expect(decoded.routing.routes[.vision]?.model == "gemini-helium")
         #expect(decoded.routing.fallbacks[.triage]?.first == ModelRef(
-            provider: "gemini", model: "gemini-4-hydrogen", reasoningLevel: .minimal))
+            provider: "gemini", model: "gemini-helium", reasoningLevel: .minimal))
     }
 
     /// The fallbacks are written to config.json with everything else, so a

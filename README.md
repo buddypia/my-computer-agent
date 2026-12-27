@@ -38,7 +38,7 @@ equivalent in a browser or an Electron shell.
 | **Sees** | Reads the focused window's accessibility tree on OS events (focus change, window title change, typing pause). Falls back to on-device Vision OCR for canvas-drawn apps. Never polls at a frame rate. |
 | **Acts for other tools** | Autonomous native GUI control (clicks, typing, key combinations, AppleScript execution) using CoreGraphics event synthesis coupled with accessibility inspection (`AXUIElement`). Ultra-low latency UI grounding powered by TypeSafe AI (Jev System One model, <200ms) with seamless offline/unkeyed semantic local fallback. Safe execution available from the built-in Copilot, CLI (`mca act`), and external MCP clients. |
 | **Hears** | Captures your microphone with hardware AEC and the system audio output through a CoreAudio process tap — no virtual audio driver. Two separate channels, so "you" and "everyone else" stay distinct. **Nothing is captured at launch:** the microphone opens while you talk to it or it listens to a meeting, and closes when that ends. Continuous capture is a switch in ✨ ▸ Settings ▸ General ▸ Audio. |
-| **Transcribes** | Talk to It and the meeting assistant always turn speech into text on this Mac. Dictation and continuous listening have two engines: Apple's on-device `SpeechAnalyzer` for 100% private local recognition, or **Gemini Hydrogen batch audio transcription** for state-of-the-art multilingual accuracy, homophone disambiguation, and verbal filler cleanup. Audio never leaves the machine when on the Apple engine. |
+| **Transcribes** | Talk to It and the meeting assistant always turn speech into text on this Mac. Dictation and continuous listening have two engines: Apple's on-device `SpeechAnalyzer` for 100% private local recognition, or **Gemini Helium batch audio transcription** for state-of-the-art multilingual accuracy, homophone disambiguation, and verbal filler cleanup. Audio never leaves the machine when on the Apple engine. |
 | **Talks** | Two more voice features, under ✨ ▸ **More**. The microphone is **Dictation**: transcribed on this Mac, then handed to the same chat model a typed question goes to. The waveform beside it is **Live conversation**: Gemini hears you and answers out loud over one socket, and searches the web when it needs something current. Either way, what the microphone heard is drawn across the bottom of the screen you are working on, in type sized for that display. |
 | **Remembers** | SQLite with FTS5, plus on-device query expansion so you can search by meaning rather than exact wording. |
 | **Advises** | An on-device model screens every scan and stays silent by default; only what clears that gate reaches a cloud model. Switch **Watch my screen** on in the chat and it also looks at the screen itself on a timer — a picture, not just text — and speaks only when it sees a mistake, an error or a faster way. Off by default, and off again on every launch. |
@@ -51,8 +51,8 @@ equivalent in a browser or an Electron shell.
 
 - macOS 26 or later, Apple Silicon
 - Xcode 26.6+ / Swift 6.2+
-- An [OpenAI API key](https://platform.openai.com/api-keys) for Talk to It and the meeting assistant. With only a Gemini or Anthropic key both work, but more slowly and less reliably.
-- Optional: a Gemini, Anthropic or TypeSafe AI API key for the other features. Without any key, recording, search, and local semantic GUI grounding operate normally.
+- A [Gemini API key](https://aistudio.google.com/api-keys) with billing turned on. It runs Talk to It, the meeting assistant, chat and Live conversation. On Google's free tier, what is sent may be read by people and used to improve Google's products, so it is not for a screen with anything private on it.
+- Optional: an OpenAI, Anthropic or TypeSafe AI API key. Without a Gemini key, Talk to It and the meeting assistant run on the OpenAI one, or, with less, on the Anthropic one. Without any key, recording, search, and local semantic GUI grounding operate normally.
 
 ## Build
 
@@ -99,7 +99,7 @@ from a terminal:
    the agent with nothing. macOS also only prompts once per app identity; after
    that it is System Settings ▸ Privacy & Security, and the Permissions tab
    deep-links to the right pane and updates live as you flick each switch.
-2. **Models & Keys** — paste an OpenAI key. It is encrypted before it is stored
+2. **Models & Keys** — paste a Gemini key. It is encrypted before it is stored
    (see below), written by the app itself so the app owns the keychain item and
    reads it back without an "allow access?" dialog. Adding a key takes effect
    immediately; there is no need to relaunch.
@@ -107,7 +107,7 @@ from a terminal:
 Then press ⌃⌥V and ask about whatever is on your screen. The first time, macOS
 may have to download the speech model for your language; the pill says so.
 
-`mca auth set openai-compatible` still works, but the item then belongs to the CLI binary
+`mca auth set gemini` still works, but the item then belongs to the CLI binary
 and macOS interposes a permission dialog the first time the app reads it — easy
 to miss from a background agent, and indistinguishable from having no key.
 
@@ -178,8 +178,8 @@ What leaves the Mac: a picture of the display you are using, or of another one t
 task is on, each time it looks;
 the name of the app and window in front; what the pointer is on; the text you
 have selected; your words, as text; and the notes of the meeting you are in or
-have just left, when you ask about it. They go to OpenAI, or to the provider
-whose key you did add. **The first picture is sent when the pill opens, and
+have just left, when you ask about it. They go to Google, or, without a Gemini
+key, to the provider whose key you did add. **The first picture is sent when the pill opens, and
 another when you start to speak,** so that it can begin the moment you finish.
 Your voice itself never leaves the Mac.
 
@@ -379,7 +379,7 @@ to set separately:
 **Engine for dictation** — Talk to It and the meeting assistant always recognise
 speech on this Mac. For dictation and continuous listening there are two engines:
 
-- **Gemini Hydrogen (Cloud / High Accuracy)**: Uses Google's Gemini Hydrogen multimodal AI to transcribe audio in fast batches. It provides state-of-the-art accuracy, contextually resolves difficult homophones (especially in Japanese and Korean technical vocabulary), and cleans up verbal fillers and hesitations.
+- **Gemini Helium (Cloud / High Accuracy)**: Uses Google's Gemini Helium multimodal AI to transcribe audio in fast batches. It provides state-of-the-art accuracy, contextually resolves difficult homophones (especially in Japanese and Korean technical vocabulary), and cleans up verbal fillers and hesitations.
 - **macOS (On-Device / Private)**: Apple's on-device `SpeechAnalyzer`. Audio never leaves your Mac, ensuring 100% offline privacy.
 
 **Speech** — which language the microphone is transcribed as: *Automatic* (the
@@ -491,7 +491,7 @@ mca (composition root)
 microphone ─ SpeechListener ─ words ─┐
                                      ├─ OperatorSession ─ MacDesktop ─ mouse, keyboard
 screen ─ ScreenObserver ─ picture ───┘        │
-        ▲                                     └─ OpenAIResponsesSocket (one connection, kept open)
+        ▲                                     └─ GeminiOperatorModel, or OpenAIResponsesSocket
         └──────────── looks again once the screen has settled ◀─────────┘
 ```
 
@@ -502,19 +502,25 @@ screen ─ ScreenObserver ─ picture ───┘        │
   the next picture back once the screen has stopped changing. Only the latest
   picture is kept; on our test tasks that was both faster and more reliable than
   sending more of them.
-- **One connection.** The Responses API stays open over a WebSocket, and the first
-  turn is sent ahead while you are still talking. `gpt-6.1-terra` decides on a step
-  in about 1.5 s; acting and waiting for the screen to settle take up to another
-  second. The smaller `gpt-6-luna` was twice as fast and misread about one task in eight,
-  so it only writes the short texts of the meeting assistant.
+- **The model.** The `vision` route decides: the first provider on it that has a key and
+  a client made for this. That is Gemini by default, and OpenAI for people who put it
+  first or have no Gemini key.
+  - `GeminiOperatorModel` streams one HTTP request per step from `gemini-helium`, at the
+    thinking level `low`, or `minimal` for the short texts of the meeting assistant. The
+    connection is opened while you are still talking. How fast and how reliable it is on our
+    test tasks has not been measured yet.
+  - `OpenAIResponsesSocket` keeps one WebSocket open and sends the first turn ahead while
+    you are still talking. `gpt-6.1-terra` decides on a step in about 1.5 s. The smaller
+    `gpt-6-luna` was twice as fast and misread about one task in eight, so it only writes
+    the short texts of the meeting assistant.
 - **Facts, not only pictures.** After every input the model is told what the field
   it used now contains, or whether the switch is on. It is also told when it goes
   round in circles or is about to send the same thing twice.
 - **Two opinions on danger.** The model states the effect of every input, and
   `OperatorActionFacts` judges the same input from the button under the pointer,
   the key and the app. The worse of the two decides whether to ask.
-- **Without an OpenAI key**, `RoutedOperatorModel` runs the same loop on whichever
-  other model can see.
+- **With neither key**, `RoutedOperatorModel` runs the same loop on whichever other model
+  can see, without web search.
 
 ### How the meeting assistant works
 
@@ -570,11 +576,11 @@ Routing is per-task, not per-call-site, and lives in configuration:
 | Task | Model | Notes |
 |---|---|---|
 | `triage` | Apple on-device | free, local, runs constantly |
-| `classify` | `gemini-4-hydrogen` | `thinkingLevel: low` |
-| `answer` / `vision` | `gemini-4-hydrogen` | |
-| `hardReasoning` | `gemini-4-hydrogen` | explicit request only, `thinkingLevel: high` |
+| `classify` | `gemini-helium` | `thinkingLevel: minimal` |
+| `answer` / `vision` | `gemini-helium` | `thinkingLevel: low`; `vision` also picks the model of Talk to It and the meeting assistant |
+| `hardReasoning` | `gemini-helium` | explicit request only, `thinkingLevel: high` |
 
-Every cloud tier uses the same Gemini model (`gemini-4-hydrogen`). Flash Lite is
+Every cloud tier uses the same Gemini model (`gemini-helium`). Flash Lite is
 not used: a second model ID costs a second set of quota, capability and
 deprecation dates to track, and the on-device triage gate — not the price of the
 fallback — is what keeps the constant path free. Cost is bounded by
@@ -594,7 +600,7 @@ MyComputerAgent is built on a strict **Zero-Trust, Local-First** security and pr
 - **In-Flight PII & Token Redaction**: In-flight UI text is automatically scrubbed with regex sanitizers to mask API keys, bearer tokens, and credit card numbers before any data reaches AI models.
 - **Self-Inspection Guard**: The agent refuses to inspect its own PID or windows (`sharingType = .none`), preventing UI recursion or hallucination loops.
 - **Microphone Off at Launch**: The microphone is never open at startup. It opens while you talk to the app or it listens to a meeting, and closes when that ends.
-- **What Talk to It sends out**: Pictures of the display you are using (from the moment the pill opens), the front app and window, what the pointer is on, the selected text, the end of what is in a field it has just used and your words as text, to OpenAI or the provider you configured. OpenAI is asked not to store them (`store: false`). Speech is recognised on this Mac.
+- **What Talk to It sends out**: Pictures of the display you are using (from the moment the pill opens), the front app and window, what the pointer is on, the selected text, the end of what is in a field it has just used and your words as text, to Google, or without a Gemini key to OpenAI or Anthropic. On Google's free tier they may be used to improve its products. OpenAI is asked not to store them (`store: false`). Speech is recognised on this Mac.
 - **What the meeting assistant sends out**: The transcript as text, what you wrote about yourself, and one picture of the screen when the talk is about something on it. No audio. Nothing is written to disk.
 - **What dictation and continuous listening send out**: With the Gemini engine, which is the default when a Gemini key is stored, the audio goes to Google. With the macOS engine it stays on this Mac.
 - **What GUI decisions send out**: With a TypeSafe key stored and no local EmbeddingGemma model configured, GUI decisions use TypeSafe Jev. Cloudflare Workers AI (Clef) is opt-in through `MCA_SYSTEM_ONE=clef` (or `clef-flash`): it sends the request text, the front app's name and the on-screen candidates (labels and coordinates) to Cloudflare, and adds a screenshot of the selected window or the display, scaled to 768 px, when text alone is not enough. With neither, decisions stay on this Mac.

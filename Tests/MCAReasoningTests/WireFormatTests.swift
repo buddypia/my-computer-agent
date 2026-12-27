@@ -227,14 +227,17 @@ struct WireFormatTests {
         #expect(thinking["thinkingBudget"] == nil)
     }
 
-    @Test("Gemini maps minimal reasoning to low thinkingLevel")
-    func geminiMinimalThinkingLevel() throws {
-        let body = GeminiExecutor(model: "gemini-4-hydrogen", apiKey: "k")
+    /// Helium takes "minimal". The other Gemini 4 models answer it with HTTP 400.
+    @Test("Gemini gets minimal only where it is taken, and low elsewhere", arguments: [
+        ("gemini-helium", "minimal"), ("gemini-3.5-flash-lite", "minimal"), ("gemini-4-hydrogen", "low"), ("gemini-4-neon", "low"),
+    ])
+    func geminiMinimalThinkingLevel(model: String, level: String) throws {
+        let body = GeminiExecutor(model: model, apiKey: "k")
             .buildBody(Self.request(reasoning: .minimal))
 
         let config = try #require(body["generationConfig"] as? [String: Any])
         let thinking = try #require(config["thinkingConfig"] as? [String: Any])
-        #expect(thinking["thinkingLevel"] as? String == "low")
+        #expect(thinking["thinkingLevel"] as? String == level)
         #expect(thinking["thinkingBudget"] == nil)
     }
 
@@ -248,13 +251,15 @@ struct WireFormatTests {
     }
 
     /// A model the check does not recognise silently loses its reasoning level
-    /// and runs at the API's default — "high" on Gemini 4.
-    @Test("Gemini 3 and 4 models are recognised as reasoning models")
+    /// and runs at the API's default — "high" on Gemini 4 and Helium.
+    @Test("Gemini 3, 4 and later models are recognised as reasoning models")
     func geminiReasoningModels() {
+        #expect(GeminiExecutor.supportsReasoning(model: RoutingPolicy.currentGeminiModel))
         #expect(GeminiExecutor.supportsReasoning(model: "gemini-4-hydrogen"))
         #expect(GeminiExecutor.supportsReasoning(model: "gemini-4-argon"))
         #expect(GeminiExecutor.supportsReasoning(model: "gemini-3.8-flash"))
         #expect(!GeminiExecutor.supportsReasoning(model: "gemini-1.5-flash"))
+        #expect(!GeminiExecutor.supportsReasoning(model: "gemini-2.0-flash"))
     }
 
     @Test("Gemini 2.5 uses thinkingBudget")

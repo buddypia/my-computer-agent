@@ -7,7 +7,7 @@ import Speech
 /// A streaming speech-to-text engine.
 ///
 /// Exists as a protocol so the on-device engine can be swapped — for a CoreML
-/// Parakeet model, or for `gemini-3.5-transcribe-live` when the user opts into
+/// Parakeet model, or for `gemini-transcribe-live-1` when the user opts into
 /// cloud transcription — without anything upstream changing.
 public protocol Transcribing: Actor {
     /// Continuous transcripts. Non-final entries are revisions in progress.

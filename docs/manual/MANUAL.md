@@ -37,7 +37,7 @@ It lives in the menu bar (a sparkle icon) and has no Dock icon.
 
 - macOS 26 or later on an Apple Silicon Mac.
 - To build from source: Xcode 26.6 or later (Swift 6.2 or later).
-- An OpenAI API key for the two main features (see [API keys](#7-api-keys)). With only a Gemini or Anthropic key they work too, but more slowly and less reliably. Without any key, recording, local search and local GUI grounding still work.
+- A Gemini API key with billing turned on (see [API keys](#7-api-keys)). Without one, the two main features run on an OpenAI key, or, with less, on an Anthropic one. Without any key, recording, local search and local GUI grounding still work.
 
 This manual describes what the app does today. For architecture and design notes, see the [README](../../README.md); for the security policy, see [SECURITY.md](../../SECURITY.md).
 
@@ -115,7 +115,7 @@ The Permissions tab labels each item **Granted**, **Not granted**, or "Belongs t
 1. Open `MyComputerAgent.app`. There is no Dock icon and no window; a sparkle icon appears in the menu bar. On launch the app checks permissions and raises any prompts that are still needed.
 2. Right-click the sparkle icon and choose **Settings…**. (Opening the app a second time also opens Settings.)
 3. **Permissions** tab: grant the four permissions as described above.
-4. **Models & Keys** tab: paste an OpenAI key and click **Save** (see [API keys](#7-api-keys)). It takes effect immediately; no relaunch.
+4. **Models & Keys** tab: paste a Gemini key and click **Save** (see [API keys](#7-api-keys)). It takes effect immediately; no relaunch.
 5. Press `⌃⌥V` and ask something about what is on your screen, for example "what is this?" with the pointer on it. The first time, macOS may download the speech model for your language; the pill shows it.
 6. Then have it do something harmless: "open the calendar and show next week".
 7. Optional check from a terminal: `build/MyComputerAgent.app/Contents/MacOS/mca doctor`.
@@ -155,7 +155,7 @@ With **Run operations without asking (auto mode)** turned on (Settings ▸ Gener
 - Look at or click in password managers, private browsing windows and anything else on your exclusion list.
 - Start anything while a meeting is being listened to because of what somebody says there. During a meeting you write your requests.
 
-**What is sent, and when.** Each look is a picture of the display the pointer is on, or of another one the task has led to, without excluded windows and without this app's own. With it go the name of the app and window in front, what the pointer is on, the text you have selected (secrets masked) and your words as text. After an input, the end of what the field now contains (secrets masked), or whether the switch is on, goes back as well. When you ask about the meeting you are in or have just left, its notes and transcript go along. They go to OpenAI, or, without an OpenAI key, to the provider whose key you added. The first picture is sent when the pill opens and a new one when you begin to speak, so that it is ready when you finish. Your voice is turned into text on this Mac.
+**What is sent, and when.** Each look is a picture of the display the pointer is on, or of another one the task has led to, without excluded windows and without this app's own. With it go the name of the app and window in front, what the pointer is on, the text you have selected (secrets masked) and your words as text. After an input, the end of what the field now contains (secrets masked), or whether the switch is on, goes back as well. When you ask about the meeting you are in or have just left, its notes and transcript go along. They go to Google, or, without a Gemini key, to the provider whose key you added. The first picture is sent when the pill opens and a new one when you begin to speak, so that it is ready when you finish. Your voice is turned into text on this Mac.
 
 **What it costs.** You pay your provider for what you use. A step sends one picture and gets a line back. In our tests a task of five or six steps cost about one and a half US cents with the default model.
 
@@ -202,14 +202,16 @@ Which features need which key:
 
 | Provider | Setting name (id) | Environment variable | Role |
 |---|---|---|---|
-| OpenAI | `openai-compatible` | `OPENAI_API_KEY` | Talk to It and the meeting assistant; fallback for answers and vision in the chat (talks to `https://api.openai.com/v1`). |
-| Google Gemini | `gemini` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | The chat: classify, answers, vision and hard reasoning; Live conversation; Gemini Hydrogen transcription. Stands in for OpenAI in Talk to It and meetings. |
-| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | Fallback for answers and vision. Stands in for OpenAI in Talk to It and meetings. |
+| Google Gemini | `gemini` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Talk to It and the meeting assistant; the chat: classify, answers, vision and hard reasoning; Live conversation; Gemini Helium transcription. |
+| OpenAI | `openai-compatible` | `OPENAI_API_KEY` | Stands in for Gemini in Talk to It and meetings; fallback for answers and vision in the chat (talks to `https://api.openai.com/v1`). |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | Fallback for answers and vision. With neither of the other two, it runs Talk to It and meetings, without web search. |
 | TypeSafe AI (Jev) | `typesafe` | `TYPESAFE_API_KEY` | Low-latency GUI grounding for actions. Without it, a deterministic local semantic fallback is used. |
 
-An OpenAI key is created at [platform.openai.com/api-keys](https://platform.openai.com/api-keys) and needs a prepaid balance; a ChatGPT subscription does not include it. When the balance runs out, the pill says so and links to the page where you add to it.
+A Gemini key is created at [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys). Turn on billing for its project: on the free tier Google may use what is sent, which includes pictures of your screen, to improve its products, and people may read it. An OpenAI key is created at [platform.openai.com/api-keys](https://platform.openai.com/api-keys) and needs a prepaid balance; a ChatGPT subscription does not include it. When the balance runs out, the pill says so and links to the page where you add to it.
 
-For the chat, default routing uses Apple's on-device model for the "is this worth interrupting you?" gate, and `gemini-4-hydrogen` for classify, answer, vision and hard reasoning, with Anthropic and OpenAI-compatible models as fallbacks for answers and vision. `mca doctor` prints the routing table and marks routes that cannot run.
+With both keys, Talk to It and the meeting assistant use Gemini. To use OpenAI, put it first on the `vision` route in `config.json`.
+
+For the chat, default routing uses Apple's on-device model for the "is this worth interrupting you?" gate, and `gemini-helium` for classify, answer, vision and hard reasoning, with Anthropic and OpenAI-compatible models as fallbacks for answers and vision. `mca doctor` prints the routing table and marks routes that cannot run.
 
 ### Adding a key (recommended way)
 
@@ -233,8 +235,8 @@ If the variable is set to a non-empty value, it takes precedence over the keycha
 ### Command line
 
 ```bash
-mca auth set openai-compatible        # prompts on stdin, so the key stays out of shell history
-mca auth delete openai-compatible
+mca auth set gemini        # prompts on stdin, so the key stays out of shell history
+mca auth delete gemini
 ```
 
 Providers: `gemini`, `anthropic`, `openai-compatible`, `typesafe`. A key stored with the CLI belongs to the CLI binary, so macOS asks for permission the first time the app reads it, which is easy to miss and looks like "no key". Prefer Settings.
@@ -259,7 +261,7 @@ Run with no command to start the app (`mca run`). Global option, placed before t
 | `mca capture [seconds]` | Wait N seconds (default 0), then read the focused window once and print what was extracted. Says when the window is excluded by the privacy filter. |
 | `mca ask "question"` | One-shot question with current desktop context; the answer streams to stdout. |
 | `mca search "terms"` | Search recorded history (with on-device query expansion). Prints up to 20 matches. |
-| `mca operate "what to do"` | What Talk to It does, from a terminal. Asks y/n there before anything that cannot be undone; `--yes` agrees to all of it except payments. `--check` reports the permissions and whether there is an OpenAI key; with points (`--check 200,300`) also what the app there says is at each. |
+| `mca operate "what to do"` | What Talk to It does, from a terminal. Asks y/n there before anything that cannot be undone; `--yes` agrees to all of it except payments. `--check` reports the permissions and which provider it would use; with points (`--check 200,300`) also what the app there says is at each. |
 | `mca meeting …` | The meeting assistant on a recording (`--them`, `--me`, `--room`), on written lines (`--transcript`) or on live sound (`--live <seconds>`). |
 | `mca act …` | Perform screen actions (see below). |
 | `mca browser …` | Drive a Chromium browser by element references (see below). |
@@ -468,7 +470,7 @@ The microphone is not open at launch. It opens when you talk to the app, when a 
 ### Language (Settings ▸ General ▸ Language)
 
 - **Interface**: English, 日本語, 한국어, or **Match macOS** (default). This sets the language of the menus, Settings and permission screens, and the language the agent writes its answers and advice in. It applies immediately.
-- **Engine for dictation** (Talk to It and the meeting assistant always recognise speech on this Mac): **Gemini Hydrogen (Cloud / High Accuracy)** or **macOS (On-Device / Private)**. The default is Gemini Hydrogen, which sends audio to Gemini for transcription; if no Gemini key is stored, the app uses the on-device engine instead. Choose **macOS (On-Device / Private)** if audio must never leave your Mac.
+- **Engine for dictation** (Talk to It and the meeting assistant always recognise speech on this Mac): **Gemini Helium (Cloud / High Accuracy)** or **macOS (On-Device / Private)**. The default is Gemini Helium, which sends audio to Gemini for transcription; if no Gemini key is stored, the app uses the on-device engine instead. Choose **macOS (On-Device / Private)** if audio must never leave your Mac.
 - **Speech Language**: Automatic (default), English, 日本語 or 한국어. **Automatic follows the interface language**; it does not detect which language you are speaking. Settings shows the resolved language (for example "Automatic → 한국어 (ko-KR)") and whether that language's on-device model is installed, still downloadable or unsupported. A first dictation that stalls for a while is usually a model download. If the language is unsupported on your Mac, Dictation will not start but Live conversation still works.
 
 Changing the speech locale restarts transcription, so a few seconds of audio are lost at the switch. Error text from macOS and from model providers is shown as received, in its original language, and the `mca` command line is English only.
@@ -517,13 +519,13 @@ Other keys: `Esc` twice within a second stops Talk to It, or puts the pill away;
 |---|---|
 | Captured window text, OCR, history, search index | Stays in the local database on your Mac. |
 | On-device "worth interrupting?" gate | Apple's on-device model. Only items that pass it reach a cloud model. Without Apple Intelligence the gate falls back to a cloud model. |
-| Talk to It: pictures of the display you are using, or of another one the task is on (from the moment the pill opens), the app and window in front, what the pointer is on, the selected text, the end of what is in a field it has just used, your words as text | Sent to OpenAI, or to Gemini or Anthropic without an OpenAI key. OpenAI is asked not to store them. |
+| Talk to It: pictures of the display you are using, or of another one the task is on (from the moment the pill opens), the app and window in front, what the pointer is on, the selected text, the end of what is in a field it has just used, your words as text | Sent to Google, or to OpenAI or Anthropic without a Gemini key. On Google's free tier they may be used to improve its products. OpenAI is asked not to store them. |
 | Talk to It and meetings: your voice, the others' voices | Turned into text on this Mac. Never stored or sent. |
 | Meetings: the transcript, what you wrote about yourself, one picture of the screen when the talk is about it | Sent to the same provider. On this Mac they are in memory only, except for what you wrote about yourself, which is kept with the preferences. |
 | Things looked up on the web | The question goes to the provider's web search. |
 | Questions you ask in the chat, with context and tool results | Sent to the model provider that answers (Gemini by default, then Anthropic or OpenAI-compatible fallbacks). |
 | Pictures from Explain, Snip and Continuous Watch | Sent to a cloud vision model. |
-| Dictation audio | On-device engine: stays on the Mac and only text is sent. Gemini Hydrogen engine: audio is sent to Gemini for transcription. |
+| Dictation audio | On-device engine: stays on the Mac and only text is sent. Gemini Helium engine: audio is sent to Gemini for transcription. |
 | Live conversation audio | Streamed to Google while the conversation is open. |
 | API keys | Sealed to the Secure Enclave; ciphertext only in your login keychain. |
 
@@ -594,7 +596,7 @@ Start with `mca doctor`. It reports permissions, signing, Apple Intelligence, ke
 
 **The meeting assistant answers questions that were for somebody else.** Put your name into **About you and the meeting**.
 
-**Dictation does not start.** Check Settings ▸ General ▸ Language: the speech model for the language may be downloading (wait) or unsupported on this Mac (use Live conversation, or change **Speech Language**). Check the Microphone permission. With the Gemini Hydrogen engine and no Gemini key, the app uses the on-device engine.
+**Dictation does not start.** Check Settings ▸ General ▸ Language: the speech model for the language may be downloading (wait) or unsupported on this Mac (use Live conversation, or change **Speech Language**). Check the Microphone permission. With the Gemini Helium engine and no Gemini key, the app uses the on-device engine.
 
 **A shortcut does nothing.** Another app probably owns that chord. Open Settings ▸ Shortcuts; a taken chord is marked. Record a different one.
 
@@ -610,7 +612,7 @@ Start with `mca doctor`. It reports permissions, signing, Apple Intelligence, ke
 
 ## 18. FAQ
 
-**Does it work without any API key?** Yes, for recording, local search and local GUI grounding. Talk to It and the meeting assistant need an OpenAI key (or, less well, a Gemini or Anthropic key). The chat, vision, advice and Live conversation need at least a Gemini key (or another provider's key for answers).
+**Does it work without any API key?** Yes, for recording, local search and local GUI grounding. Talk to It and the meeting assistant need a Gemini key (or an OpenAI one, or, with less, an Anthropic one). The chat, vision, advice and Live conversation need at least a Gemini key (or another provider's key for answers).
 
 **Does it upload my screen?** Window text and OCR stay in a local database. Text and pictures are sent to a cloud model only when you open Talk to It, when you ask a question, when a meeting is about something on the screen, when you use Explain, Snip or Continuous Watch, or when an item passes the on-device gate. See the table in [Privacy model](#15-privacy-model).
 
