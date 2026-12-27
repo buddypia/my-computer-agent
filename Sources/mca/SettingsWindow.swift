@@ -1297,9 +1297,9 @@ private struct ModelSettings: View {
 
                     Label(
                         localized(
-                            "Used for 30-50ms System One GUI grounding and local semantic memory search (256d MRL vectors).",
-                            "30-50msの超高速 System One GUI 判定およびローカルメモリのベクトル検索（256d MRL）に使用されます。",
-                            "30-50ms 초고속 System One GUI 판정 및 로컬 메모리 벡터 검색(256d MRL)에 사용됩니다."
+                            "Used for local semantic memory search (256d MRL vectors), and for GUI decisions too when the app is started with MCA_SYSTEM_ONE=local.",
+                            "ローカルメモリのベクトル検索（256d MRL）に使います。MCA_SYSTEM_ONE=local を付けて起動すると、GUI 判定にも使います。",
+                            "로컬 메모리 벡터 검색(256d MRL)에 사용합니다. MCA_SYSTEM_ONE=local로 실행하면 GUI 판정에도 사용합니다."
                         ),
                         systemImage: "bolt.badge.clock.fill"
                     )

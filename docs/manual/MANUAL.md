@@ -523,6 +523,7 @@ Other keys: `Esc` twice within a second stops Talk to It, or puts the pill away;
 | Talk to It and meetings: your voice, the others' voices | Turned into text on this Mac. Never stored or sent. |
 | Meetings: the transcript, what you wrote about yourself, one picture of the screen when the talk is about it | Sent to the same provider. On this Mac they are in memory only, except for what you wrote about yourself, which is kept with the preferences. |
 | Things looked up on the web | The question goes to the provider's web search. |
+| GUI decisions, in the chat, `mca act` and the MCP act tools, a dry run included: what was asked (with a standing objective, also the window text it has just read), the app in front, and the labels, values and positions of what is on the screen | Sent to Google (Gemini Decision 2), with a picture of the window or the display when the text is not enough. With only a TypeSafe key, to TypeSafe, without pictures. Without either key, or with `MCA_SYSTEM_ONE=offline`, decided on this Mac. |
 | Questions you ask in the chat, with context and tool results | Sent to the model provider that answers (Gemini by default, then Anthropic or OpenAI-compatible fallbacks). |
 | Pictures from Explain, Snip and Continuous Watch | Sent to a cloud vision model. |
 | Dictation audio | On-device engine: stays on the Mac and only text is sent. Gemini Helium engine: audio is sent to Gemini for transcription. |
@@ -614,7 +615,7 @@ Start with `mca doctor`. It reports permissions, signing, Apple Intelligence, ke
 
 **Does it work without any API key?** Yes, for recording, local search and local GUI grounding. Talk to It and the meeting assistant need a Gemini key (or an OpenAI one, or, with less, an Anthropic one). The chat, vision, advice and Live conversation need at least a Gemini key (or another provider's key for answers).
 
-**Does it upload my screen?** Window text and OCR stay in a local database. Text and pictures are sent to a cloud model only when you open Talk to It, when you ask a question, when a meeting is about something on the screen, when you use Explain, Snip or Continuous Watch, or when an item passes the on-device gate. See the table in [Privacy model](#15-privacy-model).
+**Does it upload my screen?** Window text and OCR stay in a local database. Text and pictures are sent to a cloud model only when you open Talk to It, when you ask a question, when a meeting is about something on the screen, when you use Explain, Snip or Continuous Watch, when the chat, `mca act` or an MCP client's act tool works out what to click (a dry run included), or when an item passes the on-device gate. See the table in [Privacy model](#15-privacy-model).
 
 **Can I use it fully offline?** Recording, search, the on-device gate (with Apple Intelligence), on-device transcription (choose the macOS engine) and local GUI grounding work offline. Answers need a cloud model.
 

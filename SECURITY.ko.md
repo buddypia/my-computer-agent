@@ -57,7 +57,7 @@
 ### 4. IPC 및 네트워크 경계
 - **stdio 전용 MCP 서버**: Model Context Protocol (MCP) 서버는 로컬 에이전트(Claude Code, Codex CLI 등)와의 통신에 표준 입출력(stdio)만 사용합니다. 로컬 네트워크에서 인증 없는 수신 대기 TCP 포트나 web socket을 열지 않습니다.
 - **매개변수화된 데이터베이스 쿼리**: 컨텍스트 메모리는 WAL 모드의 온디바이스 SQLite 데이터베이스(`~/Library/Application Support/MyComputerAgent/context.sqlite3`)에 저장됩니다. 전문 검색(FTS5)과 벡터 메타데이터 쿼리는 모두 엄격한 매개변수 바인딩(`sqlite3_bind_*`)을 사용하여 인젝션 공격을 방지합니다.
-- **GUI 판정 모델(System One)**: 보내는 것은 채팅에 쓴 글(조작 요청인지 판정)과, 조작의 각 단계에서 요청 글, 맨 앞 앱의 이름, 화면의 후보(라벨, 값, 좌표)입니다. Gemini 키가 있으면 Google(`gemini-decision-2`)로 보내고, 확신도가 낮으면 선택한 창이나 디스플레이의 스크린샷(긴 변 768px)을 붙여 다시 판정합니다. Google 무료 등급에서는 보낸 내용이 제품 개선에 쓰일 수 있습니다. Gemini 키 없이 TypeSafe 키만 있으면 TypeSafe Jev로 보내며 스크린샷은 보내지 않습니다. Cloudflare Workers AI(Clef)는 `MCA_SYSTEM_ONE=clef` 또는 `clef-flash`를 지정했을 때만 쓰며 Google과 같은 내용을 보냅니다. 키가 둘 다 있을 때 Jev를 계속 쓰려면 `MCA_SYSTEM_ONE=typesafe`를 지정하세요. 로컬 EmbeddingGemma 서버를 설정했거나 `MCA_SYSTEM_ONE=offline`이거나 키가 없으면 기기 안에서 판정합니다.
+- **GUI 판정 모델(System One)**: 보내는 것은 채팅에 한 요청(쓴 글, 받아쓴 말, 지켜보기의 목표와 그때 읽은 윈도우 글자. 조작 요청인지 판정)과, 조작의 각 단계에서 요청 글, 맨 앞 앱의 이름, 화면의 후보(라벨, 값, 좌표)입니다. Gemini 키가 있으면 Google(`gemini-decision-2`)로 보내고, 확신도가 낮으면 선택한 창이나 디스플레이의 스크린샷(긴 변 768px)을 붙여 다시 판정합니다. Google 무료 등급에서는 보낸 내용이 제품 개선에 쓰일 수 있습니다. Gemini 키 없이 TypeSafe 키만 있으면 TypeSafe Jev로 보내며 스크린샷은 보내지 않습니다. Cloudflare Workers AI(Clef)는 `MCA_SYSTEM_ONE=clef` 또는 `clef-flash`를 지정했을 때만 쓰며 Google과 같은 내용을 보냅니다. 키가 둘 다 있을 때 Jev를 계속 쓰려면 `MCA_SYSTEM_ONE=typesafe`를 지정하세요. 로컬 EmbeddingGemma 서버를 설정했거나 `MCA_SYSTEM_ONE=offline`이거나 키가 없으면 기기 안에서 판정합니다.
 - **암호화된 모델 통신**: 클라우드 모델과의 모든 상호작용은 TLS/HTTPS와 인증된 WebSocket(WSS)을 엄격하게 강제합니다.
 
 ### 5. 위험한 작업 전 확인 (`ToolApproving`)
