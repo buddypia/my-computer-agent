@@ -712,8 +712,8 @@ private struct MeetingMinutes: View {
         if model.phase == .finished {
             Divider()
             HStack(spacing: 8) {
-                CopyButton(title: localized("Copy the notes", "メモをコピー", "메모 복사"), text: model.minutes)
-                CopyButton(title: localized("Copy the transcript", "書き起こしをコピー", "받아쓴 내용 복사"), text: model.transcript)
+                CopyButton(title: localized("Notes", "メモ", "메모"), text: model.minutes)
+                CopyButton(title: localized("Transcript", "書き起こし", "받아쓴 내용"), text: model.transcript)
                 Spacer(minLength: 0)
                 Button(localized("Next meeting", "次の会議を始める", "다음 회의 시작"), action: model.onStart)
                     .help(localized("Replaces these notes", "このメモは消えます", "이 메모는 사라집니다"))
@@ -739,6 +739,7 @@ private struct CopyButton: View {
             Label(hasCopied ? localized("Copied", "コピーしました", "복사했습니다") : title ?? localized("Copy", "コピー", "복사"),
                   systemImage: hasCopied ? "checkmark" : "doc.on.doc")
         }
+        .help(localized("Copy", "コピー", "복사"))
         .onChange(of: text) { hasCopied = false }
     }
 }

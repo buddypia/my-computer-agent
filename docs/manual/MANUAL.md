@@ -188,7 +188,7 @@ Choose the **Language** the meeting is held in; it is not detected. If the last 
 
 Under **…** you can turn off the suggestions, the terms, or both. The buttons still work.
 
-**Ending it.** Press `⌃⌥M` again or **End**. The notes appear: a summary, decisions, to-dos with names and dates, open questions and terms. **Copy the notes** gives you Markdown. Notes and transcript are only in memory: they are gone when the next meeting starts or the app quits. Until then, `⌃⌥M` or **Notes of the Last Meeting…** in the menu brings them back, and **Next meeting** below them starts the next one.
+**Ending it.** Press `⌃⌥M` again or **End**. The notes appear: a summary, decisions, to-dos with names and dates, open questions and terms. The **Notes** button copies them as Markdown, and **Transcript** beside it copies what was said. Notes and transcript are only in memory: they are gone when the next meeting starts or the app quits. Until then, `⌃⌥M` or **Notes of the Last Meeting…** in the menu brings them back, and **Next meeting** below them starts the next one.
 
 **What is sent.** Speech becomes text on this Mac; audio is neither stored nor sent. The transcript, what you wrote about yourself and, when the talk is about something on the screen, one picture of it go to your AI provider. A term to be checked is looked up with that provider's web search.
 
