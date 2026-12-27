@@ -11,6 +11,9 @@ import MCASensing
 /// Pausing mid-sentence therefore yields two pieces. Whoever listens has to be able to go
 /// on where the first one left off.
 ///
+/// The recogniser gets little of the quiet in between. After half a minute of it, it leaves out
+/// the first words of whoever speaks next, and sometimes the rest of the sentence too.
+///
 /// Where it never becomes quiet, as with music in the background, a sentence is over when
 /// no more words come of the sound.
 public actor SpeechListener {
@@ -33,6 +36,9 @@ public actor SpeechListener {
     /// Words whose time lies further than this from any detected voice were made up: out of
     /// silence the recogniser produces a "はい。" that nobody said.
     private static let margin = 0.35
+    /// Seconds of quiet that the recogniser gets after a voice, and before one.
+    private static let quietAfter = 0.6
+    private static let quietBefore = 0.6
     private static let interval: Duration = .milliseconds(40)
     private static let patience: Duration = .seconds(2)
     /// The recogniser reports about once a second while somebody is talking.
@@ -51,7 +57,11 @@ public actor SpeechListener {
     private var tasks: [Task<Void, Never>] = []
     private var residue: [Float] = []
     private var lastArrival = ContinuousClock.now
-    /// Seconds of sound handled so far: the clock the recogniser's time ranges use.
+    /// The latest quiet. The recogniser gets it once a voice follows.
+    private var withheld: [Float] = []
+    /// Seconds without a voice.
+    private var quiet = 0.0
+    /// Seconds of sound that the recogniser has or may still get: the clock its time ranges use.
     private var clock = 0.0
     private var voices: [(start: Double, end: Double)] = []
     /// From the first sound, or the first word, until it is taken to be over.
@@ -113,13 +123,25 @@ public actor SpeechListener {
         lastArrival = .now
         residue += samples
         let size = detector.frameSampleCount
+        let length = Double(size) / sampleRate
+        var sound: [Float] = []
         var offset = 0
         var fellSilent = false
         while offset + size <= residue.count {
             let wasSpeaking = detector.isSpeaking
-            _ = detector.process(frame: residue[offset..<(offset + size)])
+            let frame = residue[offset..<(offset + size)]
+            _ = detector.process(frame: frame)
             offset += size
-            clock += Double(size) / sampleRate
+            clock += length
+            quiet = detector.isSpeaking ? 0 : quiet + length
+            withheld += frame
+            if quiet <= Self.quietAfter {
+                sound += withheld
+                withheld = []
+            } else if Double(withheld.count) > Self.quietBefore * sampleRate {
+                withheld.removeFirst(size)
+                clock -= length
+            }
             switch (wasSpeaking, detector.isSpeaking) {
             case (false, true):
                 voices.append((clock, .infinity))
@@ -134,7 +156,7 @@ public actor SpeechListener {
         }
         residue.removeFirst(offset)
         continuation.yield(.level(level))
-        await transcriber.append(samples: samples, sampleRate: sampleRate)
+        await transcriber.append(samples: sound, sampleRate: sampleRate)
         if isTalking, fellSilent || ContinuousClock.now - lastWords > Self.wordless { settle() }
     }
 

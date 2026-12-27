@@ -15,7 +15,7 @@ public protocol Transcribing: Actor {
     func start() async throws
     func append(samples: [Float], sampleRate: Double) async
     /// Settles the words heard so far without waiting for the engine to decide that the
-    /// sentence is over. Returns once they are settled.
+    /// sentence is over. Returns once they are settled. Sound may go on arriving meanwhile.
     func flush() async
     func finish() async
 }
@@ -58,6 +58,9 @@ struct FaintNoise {
 /// Chosen over a bundled CoreML model for the default path because the model is
 /// downloaded and updated by the OS, costs no app bundle size, runs on the ANE,
 /// and — the part that matters for this app — never puts audio on the network.
+///
+/// Every `flush` ends one analysis and begins the next. An analyzer that goes on after it was
+/// told to settle its words leaves out some of the following ones, up to whole sentences.
 public actor SpeechAnalyzerTranscriber: Transcribing {
     public enum TranscriberError: Error, CustomStringConvertible {
         case unavailable
@@ -84,14 +87,28 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
     /// Told how far the one-time download of the language has come, 0...1.
     private let onDownload: (@Sendable (Double) -> Void)?
 
-    private var analyzer: SpeechAnalyzer?
-    private var transcriber: SpeechTranscriber?
-    private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
+    /// The analysis of the sound between two flushes.
+    private struct Session {
+        let input: AsyncStream<AnalyzerInput>.Continuation
+        let prepared: Task<Void, any Error>
+        let results: Task<Void, Never>
+
+        /// Returns once its last words are among the results.
+        func end() async {
+            input.finish()
+            await results.value
+        }
+    }
+
+    private var session: Session?
+    private var supportedLocale: Locale?
+    /// Seconds of sound that all sessions together got, and those that the current one did not.
+    private var clock = 0.0
+    private var sessionStart = 0.0
     private var analyzerFormat: AVAudioFormat?
     private var converter: AVAudioConverter?
     private var converterSourceRate: Double = 0
     private var noise = FaintNoise()
-    private var resultsTask: Task<Void, Never>?
 
     private let stream: AsyncStream<TranscriptChunk>
     private let continuation: AsyncStream<TranscriptChunk>.Continuation
@@ -111,10 +128,7 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
             throw TranscriberError.localeUnsupported(locale.identifier)
         }
 
-        // `.progressiveTranscription` gives revisions as the user speaks, which
-        // the HUD needs. Finality is derived below rather than guessed.
-        let transcriber = SpeechTranscriber(locale: supported, preset: .progressiveTranscription)
-        self.transcriber = transcriber
+        let transcriber = Self.transcriber(for: supported)
 
         // The locale model is an OS-managed asset; it may need downloading on
         // first run. This is slow but happens once.
@@ -143,45 +157,70 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
             throw TranscriberError.formatUnavailable
         }
         analyzerFormat = format
-
-        let (inputStream, inputContinuation) = AsyncStream<AnalyzerInput>.makeStream()
-        self.inputContinuation = inputContinuation
-
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-        self.analyzer = analyzer
-        try await analyzer.start(inputSequence: inputStream)
-
-        let continuation = self.continuation
-        resultsTask = Task {
-            do {
-                for try await result in transcriber.results {
-                    // `resultsFinalizationTime` is the point through which the
-                    // engine considers results settled. A chunk ending at or
-                    // before it will not be revised again.
-                    let end = result.range.end
-                    let isFinal = CMTimeCompare(end, result.resultsFinalizationTime) <= 0
-
-                    let text = String(result.text.characters)
-                    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        continue
-                    }
-                    continuation.yield(TranscriptChunk(
-                        text: text,
-                        isFinal: isFinal,
-                        start: result.range.start.seconds,
-                        duration: result.range.duration.seconds))
-                }
-            } catch {
-                self.log.error("Transcriber result stream ended: \(error.localizedDescription, privacy: .public)")
-            }
-            continuation.finish()
-        }
-
+        supportedLocale = supported
+        try await begin(supported).prepared.value
         log.info("SpeechAnalyzer started for \(supported.identifier, privacy: .public)")
     }
 
+    /// `.progressiveTranscription` gives revisions as the user speaks, which the HUD needs.
+    private static func transcriber(for locale: Locale) -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+    }
+
+    /// All sound from now on belongs to a new session.
+    @discardableResult
+    private func begin(_ locale: Locale) -> Session {
+        let transcriber = Self.transcriber(for: locale)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let (sound, input) = AsyncStream<AnalyzerInput>.makeStream()
+        let prepared = Task { [analyzerFormat] in try await analyzer.prepareToAnalyze(in: analyzerFormat) }
+        // Not `start` and `finalizeAndFinishThroughEndOfInput`: that waits forever where the
+        // last of the sound has already been taken.
+        Task { [log] in
+            do {
+                try await prepared.value
+                if let end = try await analyzer.analyzeSequence(sound) {
+                    try await analyzer.finalizeAndFinish(through: end)
+                }
+            } catch {
+                log.error("Analysis failed: \(error.localizedDescription, privacy: .public)")
+            }
+            // Ends the results in every case, for the next session waits for that.
+            await analyzer.cancelAndFinishNow()
+        }
+        sessionStart = clock
+        let session = Session(
+            input: input, prepared: prepared,
+            results: Task { [log, continuation, sessionStart, before = self.session?.results] in
+                await before?.value
+                do {
+                    for try await result in transcriber.results {
+                        // `resultsFinalizationTime` is the point through which the
+                        // engine considers results settled. A chunk ending at or
+                        // before it will not be revised again.
+                        let isFinal = CMTimeCompare(result.range.end, result.resultsFinalizationTime) <= 0
+
+                        let text = String(result.text.characters)
+                        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            continue
+                        }
+                        continuation.yield(TranscriptChunk(
+                            text: text,
+                            isFinal: isFinal,
+                            start: sessionStart + result.range.start.seconds,
+                            duration: result.range.duration.seconds))
+                    }
+                } catch {
+                    log.error("Transcriber result stream ended: \(error.localizedDescription, privacy: .public)")
+                }
+            })
+        self.session = session
+        return session
+    }
+
     public func append(samples: [Float], sampleRate: Double) async {
-        guard let inputContinuation, let analyzerFormat, !samples.isEmpty else { return }
+        guard let session, let analyzerFormat, !samples.isEmpty else { return }
+        clock += Double(samples.count) / sampleRate
 
         guard let sourceFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -201,7 +240,7 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
         if sourceFormat.sampleRate == analyzerFormat.sampleRate,
            sourceFormat.channelCount == analyzerFormat.channelCount,
            sourceFormat.commonFormat == analyzerFormat.commonFormat {
-            inputContinuation.yield(AnalyzerInput(buffer: sourceBuffer))
+            session.input.yield(AnalyzerInput(buffer: sourceBuffer))
             return
         }
 
@@ -236,7 +275,7 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
             return
         }
         guard outputBuffer.frameLength > 0 else { return }
-        inputContinuation.yield(AnalyzerInput(buffer: outputBuffer))
+        session.input.yield(AnalyzerInput(buffer: outputBuffer))
     }
 
     /// Whether this Mac can transcribe a given language, and whether it can do
@@ -259,24 +298,22 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
               let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
         else { return .unsupported }
 
-        let transcriber = SpeechTranscriber(locale: supported, preset: .progressiveTranscription)
+        let transcriber = transcriber(for: supported)
         return await AssetInventory.status(forModules: [transcriber]) == .installed
             ? .installed
             : .downloadable
     }
 
     public func flush() async {
-        try? await analyzer?.finalize(through: nil)
+        guard let session, let supportedLocale, clock > sessionStart else { return }
+        begin(supportedLocale)
+        await session.end()
     }
 
     public func finish() async {
-        inputContinuation?.finish()
-        inputContinuation = nil
-        try? await analyzer?.finalizeAndFinishThroughEndOfInput()
-        resultsTask?.cancel()
-        resultsTask = nil
-        analyzer = nil
-        transcriber = nil
+        let last = session
+        session = nil
+        await last?.end()
         continuation.finish()
     }
 }

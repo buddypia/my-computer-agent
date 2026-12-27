@@ -8,6 +8,7 @@ private actor FakeTranscriber: Transcribing {
     nonisolated let results: AsyncStream<TranscriptChunk>
     private let continuation: AsyncStream<TranscriptChunk>.Continuation
     private var chunks: [TranscriptChunk]
+    private(set) var sound: [Float] = []
 
     init(_ chunks: [TranscriptChunk]) {
         self.chunks = chunks
@@ -15,7 +16,7 @@ private actor FakeTranscriber: Transcribing {
     }
 
     func start() async throws {}
-    func append(samples: [Float], sampleRate: Double) async {}
+    func append(samples: [Float], sampleRate: Double) async { sound += samples }
     func understand(_ chunk: TranscriptChunk) { continuation.yield(chunk) }
     func flush() async {
         chunks.forEach { continuation.yield($0) }
@@ -79,6 +80,31 @@ struct SpeechListenerTests {
     func hallucination() async throws {
         let events = try await hear([TranscriptChunk(text: "はい。", isFinal: true, start: 2.2, duration: 0.2)])
         #expect(events == [.began, .ended, .lost])
+    }
+
+    /// A long quiet makes the recogniser leave out words.
+    @Test("Of a long quiet the recogniser gets only the ends, and its times still fit the voices")
+    func quiet() async throws {
+        let ring = AudioRingBuffer(capacity: Int(Self.rate) * 16)
+        for (seconds, loudness) in [(6, 0.0005), (1, 0.3), (6, 0.0005), (1, 0.2), (1, 0.0005)] as [(Double, Float)] {
+            Self.add(seconds, loudness: loudness, to: ring)
+        }
+        // Where the second voice is in what the recogniser gets.
+        let transcriber = FakeTranscriber([TranscriptChunk(text: "二つ目", isFinal: true, start: 3.8, duration: 0.6)])
+        let listener = SpeechListener(ringBuffer: ring, sampleRate: Self.rate, transcriber: transcriber)
+        try await listener.start()
+        var said: [String] = []
+        for await event in listener.events { if case .said(let text) = event { said.append(text) } }
+        await listener.stop()
+        #expect(said == ["二つ目"])
+
+        let sound = await transcriber.sound
+        let seconds = Double(sound.count) / Self.rate
+        #expect((4.5...6).contains(seconds))
+        // Both voices whole, each with some quiet in front of it.
+        let first = try #require(sound.firstIndex { abs($0) > 0.1 })
+        #expect(sound.count { abs($0) > 0.1 } > Int(1.4 * Self.rate))
+        #expect(Double(first) / Self.rate > 0.5)
     }
 
     @Test("Several pieces settled together are one sentence")
