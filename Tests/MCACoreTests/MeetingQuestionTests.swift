@@ -21,10 +21,12 @@ struct MeetingQuestionTests {
 
     @Test("Small talk is nothing but greetings and acknowledgements")
     func smallTalk() {
-        for text in ["はい。", "うーんと", "あー、えーっと", "なるほど、そうですね", "お疲れ様です", "OK", "right.", "Thank you, everyone", "네, 감사합니다"] {
+        for text in ["はい。", "うーんと", "あー、えーっと", "なるほど、そうですね", "お疲れ様です", "OK", "right.", "Thank you, everyone", "네, 감사합니다",
+                     "今日は以上です。ありがとうございました。", "それでは、本日はここまでにしましょう。", "That's all for today. Thanks, everyone.",
+                     "오늘은 여기까지 하겠습니다. 수고하셨습니다."] {
             #expect(MeetingQuestion.isSmallTalk(text), "\(text)")
         }
-        for text in ["大丈夫ですか", "はい、金曜に出します", "High availability", "そうですね、予算が課題です"] {
+        for text in ["大丈夫ですか", "はい、金曜に出します", "High availability", "そうですね、予算が課題です", "以上ですが、質問はありますか", "Tomorrow works", "오늘은 언제까지 가능하세요"] {
             #expect(!MeetingQuestion.isSmallTalk(text), "\(text)")
         }
     }
