@@ -40,7 +40,6 @@ public actor SpeechListener {
     private static let quietAfter = 0.6
     private static let quietBefore = 0.6
     private static let interval: Duration = .milliseconds(40)
-    private static let patience: Duration = .seconds(2)
     /// The recogniser reports about once a second while somebody is talking.
     private static let wordless: Duration = .milliseconds(1800)
     /// Between the recogniser being done and its last words reaching us.
@@ -50,6 +49,7 @@ public actor SpeechListener {
     private let sampleRate: Double
     private let transcriber: any Transcribing
     private let silence: Double
+    private let patience: Duration
     private var detector: VoiceActivityDetector
     private let continuation: AsyncStream<Event>.Continuation
     public nonisolated let events: AsyncStream<Event>
@@ -74,14 +74,18 @@ public actor SpeechListener {
     private var words = ""
     private var lastWords = ContinuousClock.now
 
-    /// - Parameter silence: how long a pause ends a piece of speech.
+    /// - Parameters:
+    ///   - silence: how long a pause ends a piece of speech.
+    ///   - patience: how long no sound at all may arrive before the device counts as gone.
     public init(
-        ringBuffer: AudioRingBuffer, sampleRate: Double, transcriber: any Transcribing, silence: Double = 0.32
+        ringBuffer: AudioRingBuffer, sampleRate: Double, transcriber: any Transcribing, silence: Double = 0.32,
+        patience: Duration = .seconds(2)
     ) {
         self.ringBuffer = ringBuffer
         self.sampleRate = sampleRate
         self.transcriber = transcriber
         self.silence = silence
+        self.patience = patience
         var configuration = VoiceActivityDetector.Configuration()
         configuration.hangoverDuration = silence
         detector = VoiceActivityDetector(sampleRate: sampleRate, configuration: configuration)
@@ -117,7 +121,7 @@ public actor SpeechListener {
     private func drain() async {
         let samples = ringBuffer.read(maxFrames: ringBuffer.availableToRead)
         guard !samples.isEmpty else {
-            if ContinuousClock.now - lastArrival > Self.patience { lose() }
+            if ContinuousClock.now - lastArrival > patience { lose() }
             return
         }
         lastArrival = .now
