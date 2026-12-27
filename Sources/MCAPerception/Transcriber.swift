@@ -38,6 +38,21 @@ public struct TranscriptChunk: Sendable, Equatable {
     }
 }
 
+/// What a quiet room sounds like, at about -70 dB.
+///
+/// A Mac that plays nothing delivers exact zeros. After some seconds of those the recogniser
+/// swallows the first syllables of whoever speaks next, and turns "ありがとうございます" into
+/// "うございます". With this underneath it does not.
+struct FaintNoise {
+    static let peak: Float = 0.0004
+    private var state: UInt32 = 1
+
+    mutating func next() -> Float {
+        state = state &* 1_664_525 &+ 1_013_904_223
+        return Float(Int32(bitPattern: state)) / Float(Int32.max) * Self.peak
+    }
+}
+
 /// On-device transcription via Apple's `SpeechAnalyzer` (macOS 26+).
 ///
 /// Chosen over a bundled CoreML model for the default path because the model is
@@ -75,6 +90,7 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
     private var analyzerFormat: AVAudioFormat?
     private var converter: AVAudioConverter?
     private var converterSourceRate: Double = 0
+    private var noise = FaintNoise()
     private var resultsTask: Task<Void, Never>?
 
     private let stream: AsyncStream<TranscriptChunk>
@@ -178,9 +194,8 @@ public actor SpeechAnalyzerTranscriber: Transcribing {
         else { return }
 
         sourceBuffer.frameLength = AVAudioFrameCount(samples.count)
-        samples.withUnsafeBufferPointer { src in
-            sourceBuffer.floatChannelData![0].update(from: src.baseAddress!, count: samples.count)
-        }
+        let sound = sourceBuffer.floatChannelData![0]
+        for index in samples.indices { sound[index] = samples[index] + noise.next() }
 
         // Fast path: the capture rate already matches what the model wants.
         if sourceFormat.sampleRate == analyzerFormat.sampleRate,

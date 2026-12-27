@@ -24,6 +24,18 @@ private actor FakeTranscriber: Transcribing {
     func finish() async { continuation.finish() }
 }
 
+@Suite("Faint noise")
+struct FaintNoiseTests {
+    @Test("It is never quite silent, never heard, and leans to neither side")
+    func isARoom() {
+        var noise = FaintNoise()
+        let samples = (0..<48_000).map { _ in noise.next() }
+        #expect(samples.allSatisfy { abs($0) <= FaintNoise.peak * 1.001 })
+        #expect(abs(samples.reduce(0, +) / Float(samples.count)) < FaintNoise.peak / 50)
+        #expect(Set(samples).count > 40_000)
+    }
+}
+
 @Suite("Speech listener")
 struct SpeechListenerTests {
     private static let rate = 16_000.0
