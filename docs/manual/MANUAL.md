@@ -202,10 +202,10 @@ Which features need which key:
 
 | Provider | Setting name (id) | Environment variable | Role |
 |---|---|---|---|
-| Google Gemini | `gemini` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Talk to It and the meeting assistant; the chat: classify, answers, vision and hard reasoning; Live conversation; Gemini Helium transcription. |
+| Google Gemini | `gemini` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | Talk to It and the meeting assistant; the chat: classify, answers, vision and hard reasoning; Live conversation; Gemini Helium transcription; GUI grounding for actions (Gemini Decision 2). |
 | OpenAI | `openai-compatible` | `OPENAI_API_KEY` | Stands in for Gemini in Talk to It and meetings; fallback for answers and vision in the chat (talks to `https://api.openai.com/v1`). |
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | Fallback for answers and vision. With neither of the other two, it runs Talk to It and meetings, without web search. |
-| TypeSafe AI (Jev) | `typesafe` | `TYPESAFE_API_KEY` | Low-latency GUI grounding for actions. Without it, a deterministic local semantic fallback is used. |
+| TypeSafe AI (Jev) | `typesafe` | `TYPESAFE_API_KEY` | Stands in for Gemini Decision 2 in GUI grounding for actions when there is no Gemini key. Without either, a deterministic local semantic fallback is used. |
 
 A Gemini key is created at [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys). Turn on billing for its project: on the free tier Google may use what is sent, which includes pictures of your screen, to improve its products, and people may read it. An OpenAI key is created at [platform.openai.com/api-keys](https://platform.openai.com/api-keys) and needs a prepaid balance; a ChatGPT subscription does not include it. When the balance runs out, the pill says so and links to the page where you add to it.
 

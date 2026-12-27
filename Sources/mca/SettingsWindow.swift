@@ -151,9 +151,9 @@ final class SettingsModel {
         (
             "gemini", "Google Gemini",
             (
-                "Talk to It, the meeting assistant, chat, live conversation and advice about the screen all run on this. Use a key with billing turned on: on Google's free tier, what is sent, pictures of your screen included, may be used to improve its products.",
-                "「話しかけて操作」、会議アシスタント、チャット、リアルタイム会話、画面についての助言のすべてが使います。課金を有効にしたキーを使ってください。Google の無料枠では、画面の画像を含む送信内容が、製品の改善に使われることがあります。",
-                "‘말로 시키기’, 회의 도우미, 채팅, 실시간 대화, 화면에 대한 조언이 모두 사용합니다. 결제를 켠 키를 쓰세요. Google 무료 등급에서는 화면 이미지를 포함해 보낸 내용이 제품 개선에 쓰일 수 있습니다."
+                "Talk to It, the meeting assistant, chat, live conversation, advice about the screen and GUI decisions all run on this. Use a key with billing turned on: on Google's free tier, what is sent, pictures of your screen included, may be used to improve its products.",
+                "「話しかけて操作」、会議アシスタント、チャット、リアルタイム会話、画面についての助言、GUI 判定のすべてが使います。課金を有効にしたキーを使ってください。Google の無料枠では、画面の画像を含む送信内容が、製品の改善に使われることがあります。",
+                "‘말로 시키기’, 회의 도우미, 채팅, 실시간 대화, 화면에 대한 조언, GUI 판정이 모두 사용합니다. 결제를 켠 키를 쓰세요. Google 무료 등급에서는 화면 이미지를 포함해 보낸 내용이 제품 개선에 쓰일 수 있습니다."
             )
         ),
         (
@@ -171,9 +171,9 @@ final class SettingsModel {
         (
             "typesafe", "TypeSafe AI (Jev)",
             (
-                "System One model for low-latency desktop automation and GUI grounding.",
-                "超高速デスクトップ自動化・UI判定用の System One (Jev) モデルです。",
-                "초저지연 데스크톱 자동화 및 UI 판정용 System One (Jev) 모델입니다."
+                "Stands in for Gemini in GUI decisions when that has no key.",
+                "Gemini のキーがないとき、GUI 判定が代わりに使います。",
+                "Gemini 키가 없을 때 GUI 판정이 대신 사용합니다."
             )
         ),
     ]

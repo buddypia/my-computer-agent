@@ -57,7 +57,7 @@
 ### 4. IPC とネットワークの境界
 - **stdio のみの MCP サーバー**: Model Context Protocol (MCP) サーバーは、ローカルのエージェント（Claude Code、Codex CLI など）との通信に標準入出力 (stdio) のみを使用します。ローカルネットワーク上で、認証なしの待ち受け TCP ポートや web socket を開くことはありません。
 - **パラメータ化されたデータベースクエリ**: コンテキストメモリは、WAL モードのオンデバイス SQLite データベース（`~/Library/Application Support/MyComputerAgent/context.sqlite3`）に保存されます。全文検索 (FTS5) とベクトルメタデータのクエリはすべて厳格なパラメータバインディング（`sqlite3_bind_*`）を使用しており、インジェクション攻撃を防ぎます。
-- **GUI 判定モデル（System One）**: TypeSafe のキーがあり、ローカルの EmbeddingGemma モデルを設定していなければ、GUI 判定は TypeSafe Jev に送られます。Cloudflare Workers AI（Clef）は `MCA_SYSTEM_ONE=clef` または `clef-flash` を指定したときだけ使い、その間は依頼文・前面のアプリ名・画面の候補（ラベルと座標）が Cloudflare に送られ、確信度が低いときは選択中のウィンドウまたはディスプレイのスクリーンショット（長辺 768px）を添えて再判定します。どちらもなければ端末内で判定します。
+- **GUI 判定モデル（System One）**: 送るのは、チャットに書いた文（操作の依頼かどうかの判定）と、操作の各手順での依頼文・前面のアプリ名・画面の候補（ラベル・値・座標）です。Gemini のキーがあれば Google（`gemini-decision-2`）に送り、確信度が低いときは選択中のウィンドウまたはディスプレイのスクリーンショット（長辺 768px）を添えて再判定します。Google の無料枠では、送った内容が製品の改善に使われることがあります。Gemini のキーがなく TypeSafe のキーがあれば TypeSafe Jev に送り、スクリーンショットは送りません。Cloudflare Workers AI（Clef）は `MCA_SYSTEM_ONE=clef` または `clef-flash` を指定したときだけ使い、Google と同じ内容を送ります。両方のキーがあるときに Jev を使い続けるには `MCA_SYSTEM_ONE=typesafe` を指定します。ローカルの EmbeddingGemma サーバーを設定したとき、`MCA_SYSTEM_ONE=offline` のとき、キーがないときは端末内で判定します。
 - **暗号化されたモデル通信**: クラウドモデルとのやり取りはすべて、TLS/HTTPS と認証付き WebSocket (WSS) を厳格に強制します。
 
 ### 5. 危険な操作の前の確認 (`ToolApproving`)

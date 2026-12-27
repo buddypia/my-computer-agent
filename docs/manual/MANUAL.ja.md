@@ -127,10 +127,10 @@ macOS は、権限を「責任を持つプロセス」に紐付けます。タ�
 
 | プロバイダ | 設定上の名前（id） | 環境変数 | 役割 |
 |---|---|---|---|
-| Google Gemini | `gemini` | `GEMINI_API_KEY`（または `GOOGLE_API_KEY`） | 「話しかけて操作」と会議アシスタント、分類・回答・画像理解・高度な推論の主経路、リアルタイム会話、Gemini Helium による文字起こし。課金を有効にしたキーを使ってください。無料枠では、送った内容（画面の画像を含む）が Google の製品の改善に使われることがあります。 |
+| Google Gemini | `gemini` | `GEMINI_API_KEY`（または `GOOGLE_API_KEY`） | 「話しかけて操作」と会議アシスタント、分類・回答・画像理解・高度な推論の主経路、リアルタイム会話、Gemini Helium による文字起こし、操作のための GUI 判定（Gemini Decision 2）。課金を有効にしたキーを使ってください。無料枠では、送った内容（画面の画像を含む）が Google の製品の改善に使われることがあります。 |
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | 回答と画像理解のフォールバック。 |
 | OpenAI 互換 | `openai-compatible` | `OPENAI_API_KEY` | Gemini のキーがないときの「話しかけて操作」と会議アシスタント、回答と画像理解のフォールバック（接続先は `https://api.openai.com/v1`）。 |
-| TypeSafe AI (Jev) | `typesafe` | `TYPESAFE_API_KEY` | 操作のための低遅延な GUI 判定。キーがなければ、ローカルの決定論的な意味一致で代替します。 |
+| TypeSafe AI (Jev) | `typesafe` | `TYPESAFE_API_KEY` | Gemini のキーがないとき、操作のための GUI 判定を Gemini Decision 2 の代わりに行います。どちらもなければ、ローカルの決定論的な意味一致で代替します。 |
 
 既定のルーティングでは、「割り込む価値があるか」の一次判定に Apple のオンデバイスモデルを使い、分類・回答・画像理解・高度な推論には `gemini-helium` を使います。回答と画像理解のフォールバックは Anthropic と OpenAI 互換のモデルです。`mca doctor` はルーティングの一覧を表示し、実行できない経路に印を付けます。
 

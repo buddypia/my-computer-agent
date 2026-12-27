@@ -17,7 +17,7 @@
 | 회의 도우미 | `Sources/mca/MeetingController.swift`·`Meeting.swift`, `Sources/MCAReasoning/Meeting/` (프롬프트·조언), 언제 말할지는 `Sources/MCACore/Meeting/`, 화면은 `Sources/MCAPresentation/MeetingPanel.swift`; CLI는 `mca meeting` |
 | 음성 듣기(말로 시키기·회의 공용) | `Sources/MCAPerception/SpeechListener.swift`, 마이크와 시스템 오디오를 잇는 곳은 `Sources/mca/SpeechInput.swift`, 상대방 소리는 `Sources/MCASensing/SystemAudioTap.swift` |
 | 자율 GUI 루프 | `TwoTierAutonomousLoopCoordinator.swift`, `MCACore/SubgoalPlan.swift`; Tests/MCAReasoningTests의 TwoTier/AutonomousLoop 스위트 |
-| 모델·로컬 판단 | `ModelRouter.swift`, `TypeSafeDecisionEngine.swift`, `RequestRoute.swift`, `docs/evals/system-one.md`; heldout 파일은 읽지 않는다 |
+| 모델·로컬 판단 | `ModelRouter.swift`, `TypeSafeDecisionEngine.swift`, `SystemOneBackend.swift`(판정 모델 선택), `RequestRoute.swift`, `docs/evals/system-one.md`; heldout 파일은 읽지 않는다 |
 | 권한·위험 작업 | `ActionAuthorization.swift`, `SafetyGuardrails.swift`, `Sources/MCACore/ActionApproval.swift`, `SECURITY.md` |
 | 브라우저 | `Sources/MCASensing/BrowserDriver.swift`, `Sources/MCAReasoning/BrowserTools.swift`, `docs/features/browser-automation/SPEC.md` |
 | MCP·컴퓨터 조작 | `Sources/MCAInterop/ContextMCPServer.swift`, `docs/evals/computer-use.md`, `docs/features/cursor-computer-use-parity/SPEC.md` |

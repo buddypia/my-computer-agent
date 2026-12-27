@@ -392,7 +392,7 @@ public actor ContextMCPServer {
             MCP.Tool(
                 name: "typesafe_act",
                 description: """
-                    Autonomous computer action using TypeSafe Jev System One model. \
+                    Autonomous computer action, decided by a fast System One model. \
                     Inspects the active window, evaluates actionable candidates, and performs the optimal UI action.
                     """,
                 inputSchema: .object([

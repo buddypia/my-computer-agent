@@ -36,7 +36,7 @@ equivalent in a browser or an Electron shell.
 | **Does it for you** | Press ⌃⌥V and say it: "reply that three o'clock is fine", "move this to Friday", "what does this error mean?" — or ⌥Space, and type it. It works in any app, usually makes its first move two to three seconds after your last word, and can be corrected or stopped at any moment. It asks before it sends, deletes, installs, allows or runs something. See [Talk to It](#talk-to-it). |
 | **Helps in meetings** | Press ⌃⌥M. It hears you through the microphone and the others through what your Mac plays, suggests what to answer when you are asked something, looks up technical terms, and leaves you with decisions and to-dos. No bot joins the call. See [Meeting assistant](#meeting-assistant). |
 | **Sees** | Reads the focused window's accessibility tree on OS events (focus change, window title change, typing pause). Falls back to on-device Vision OCR for canvas-drawn apps. Never polls at a frame rate. |
-| **Acts for other tools** | Autonomous native GUI control (clicks, typing, key combinations, AppleScript execution) using CoreGraphics event synthesis coupled with accessibility inspection (`AXUIElement`). Ultra-low latency UI grounding powered by TypeSafe AI (Jev System One model, <200ms) with seamless offline/unkeyed semantic local fallback. Safe execution available from the built-in Copilot, CLI (`mca act`), and external MCP clients. |
+| **Acts for other tools** | Autonomous native GUI control (clicks, typing, key combinations, AppleScript execution) using CoreGraphics event synthesis coupled with accessibility inspection (`AXUIElement`). UI grounding by Gemini Decision 2, or TypeSafe AI's Jev with only a TypeSafe key, and by local semantic matching without either. Safe execution available from the built-in Copilot, CLI (`mca act`), and external MCP clients. |
 | **Hears** | Captures your microphone with hardware AEC and the system audio output through a CoreAudio process tap — no virtual audio driver. Two separate channels, so "you" and "everyone else" stay distinct. **Nothing is captured at launch:** the microphone opens while you talk to it or it listens to a meeting, and closes when that ends. Continuous capture is a switch in ✨ ▸ Settings ▸ General ▸ Audio. |
 | **Transcribes** | Talk to It and the meeting assistant always turn speech into text on this Mac. Dictation and continuous listening have two engines: Apple's on-device `SpeechAnalyzer` for 100% private local recognition, or **Gemini Helium batch audio transcription** for state-of-the-art multilingual accuracy, homophone disambiguation, and verbal filler cleanup. Audio never leaves the machine when on the Apple engine. |
 | **Talks** | Two more voice features, under ✨ ▸ **More**. The microphone is **Dictation**: transcribed on this Mac, then handed to the same chat model a typed question goes to. The waveform beside it is **Live conversation**: Gemini hears you and answers out loud over one socket, and searches the web when it needs something current. Either way, what the microphone heard is drawn across the bottom of the screen you are working on, in type sized for that display. |
@@ -227,7 +227,7 @@ mca doctor    Check permissions, models, storage and routing
 mca listen    Capture and transcribe for N seconds, printing both channels
 mca capture   Read the focused window once and print what was extracted
 mca ask       Ask a one-shot question with current desktop context
-mca act       Perform screen actions using TypeSafe Jev / local grounding
+mca act       Perform screen actions using Gemini Decision 2 / TypeSafe Jev / local grounding
 mca search    Search recorded history
 mca mcp       Serve recorded context and GUI tools over MCP on stdio
 mca auth      Store a provider API key (gemini, anthropic, openai-compatible, typesafe) in the keychain
@@ -579,8 +579,9 @@ Routing is per-task, not per-call-site, and lives in configuration:
 | `classify` | `gemini-helium` | `thinkingLevel: minimal` |
 | `answer` / `vision` | `gemini-helium` | `thinkingLevel: low`; `vision` also picks the model of Talk to It and the meeting assistant |
 | `hardReasoning` | `gemini-helium` | explicit request only, `thinkingLevel: high` |
+| GUI decisions (System One) | `gemini-decision-2` | not a route: picked by key, or by `MCA_SYSTEM_ONE` |
 
-Every cloud tier uses the same Gemini model (`gemini-helium`). Flash Lite is
+Every route uses the same Gemini model (`gemini-helium`). Flash Lite is
 not used: a second model ID costs a second set of quota, capability and
 deprecation dates to track, and the on-device triage gate — not the price of the
 fallback — is what keeps the constant path free. Cost is bounded by
@@ -603,7 +604,7 @@ MyComputerAgent is built on a strict **Zero-Trust, Local-First** security and pr
 - **What Talk to It sends out**: Pictures of the display you are using (from the moment the pill opens), the front app and window, what the pointer is on, the selected text, the end of what is in a field it has just used and your words as text, to Google, or without a Gemini key to OpenAI or Anthropic. On Google's free tier they may be used to improve its products. OpenAI is asked not to store them (`store: false`). Speech is recognised on this Mac.
 - **What the meeting assistant sends out**: The transcript as text, what you wrote about yourself, and one picture of the screen when the talk is about something on it. No audio. Nothing is written to disk.
 - **What dictation and continuous listening send out**: With the Gemini engine, which is the default when a Gemini key is stored, the audio goes to Google. With the macOS engine it stays on this Mac.
-- **What GUI decisions send out**: With a TypeSafe key stored and no local EmbeddingGemma model configured, GUI decisions use TypeSafe Jev. Cloudflare Workers AI (Clef) is opt-in through `MCA_SYSTEM_ONE=clef` (or `clef-flash`): it sends the request text, the front app's name and the on-screen candidates (labels and coordinates) to Cloudflare, and adds a screenshot of the selected window or the display, scaled to 768 px, when text alone is not enough. With neither, decisions stay on this Mac.
+- **What GUI decisions send out**: What you type in the chat, to tell whether it asks for an action, and at each step of one the request text, the front app's name and the on-screen candidates (labels, values and coordinates). With a Gemini key they go to Google (`gemini-decision-2`), with a screenshot of the selected window or the display, scaled to 768 px, when text alone is not enough. With only a TypeSafe key they go to TypeSafe Jev, never with a screenshot. Cloudflare Workers AI (Clef) gets the same as Google, only if you set `MCA_SYSTEM_ONE=clef` (or `clef-flash`). `MCA_SYSTEM_ONE=typesafe` keeps Jev when both keys are there; with a local EmbeddingGemma server configured, with `MCA_SYSTEM_ONE=offline`, or without a key, decisions stay on this Mac.
 - **Stdio-Only MCP Server**: The MCP server runs over standard I/O (stdio) for local tools; it never opens unauthenticated network ports on your machine.
 
 ---
@@ -635,7 +636,7 @@ The suite checks contracts and regressions across the layers:
   frame, and the server's answer to a wrong one is a close code with no message.
   It is asserted field by field before it can ever reach Google.
 - **Desktop Automation & Grounding.** Accessibility inspector and event synthesizer
-  isolation, coordinate transformation, and TypeSafe Jev decision engine fallback.
+  isolation, coordinate transformation, and the decision engine's fallback.
 
 Live-provider tests skip without an API key rather than falling back to mocks,
 because a mocked HTTP layer only proves our encoder matches our decoder.

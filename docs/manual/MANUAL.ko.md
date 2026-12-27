@@ -127,10 +127,10 @@ macOS는 권한을 "책임 프로세스"에 부여합니다. 터미널에서 실
 
 | 프로바이더 | 설정상의 이름(id) | 환경 변수 | 역할 |
 |---|---|---|---|
-| Google Gemini | `gemini` | `GEMINI_API_KEY`(또는 `GOOGLE_API_KEY`) | "말로 시키기"와 회의 도우미, 분류, 답변, 이미지 이해, 고난도 추론의 주 경로, 실시간 대화, Gemini Helium 음성 인식. 결제를 켠 키를 쓰세요. 무료 등급에서는 보낸 내용(화면 이미지 포함)이 Google 제품 개선에 쓰일 수 있습니다. |
+| Google Gemini | `gemini` | `GEMINI_API_KEY`(또는 `GOOGLE_API_KEY`) | "말로 시키기"와 회의 도우미, 분류, 답변, 이미지 이해, 고난도 추론의 주 경로, 실시간 대화, Gemini Helium 음성 인식, 조작을 위한 GUI 판정(Gemini Decision 2). 결제를 켠 키를 쓰세요. 무료 등급에서는 보낸 내용(화면 이미지 포함)이 Google 제품 개선에 쓰일 수 있습니다. |
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` | 답변과 이미지 이해의 대체 경로. |
 | OpenAI 호환 | `openai-compatible` | `OPENAI_API_KEY` | Gemini 키가 없을 때의 "말로 시키기"와 회의 도우미, 답변과 이미지 이해의 대체 경로(접속 대상은 `https://api.openai.com/v1`). |
-| TypeSafe AI (Jev) | `typesafe` | `TYPESAFE_API_KEY` | 조작을 위한 저지연 GUI 판정. 키가 없으면 로컬의 결정론적 의미 매칭으로 대체합니다. |
+| TypeSafe AI (Jev) | `typesafe` | `TYPESAFE_API_KEY` | Gemini 키가 없을 때 조작을 위한 GUI 판정을 Gemini Decision 2 대신 합니다. 둘 다 없으면 로컬의 결정론적 의미 매칭으로 대체합니다. |
 
 기본 라우팅은 "끼어들 가치가 있는가"를 1차 판정하는 데 Apple 온디바이스 모델을 쓰고, 분류·답변·이미지 이해·고난도 추론에는 `gemini-helium`를 씁니다. 답변과 이미지 이해의 대체 경로는 Anthropic과 OpenAI 호환 모델입니다. `mca doctor`는 라우팅 표를 출력하고, 실행할 수 없는 경로에 표시를 붙입니다.
 

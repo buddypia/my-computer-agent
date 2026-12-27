@@ -20,6 +20,7 @@ struct SystemOneEvalTests {
     static func describe(_ backend: any TypeSafeEvaluating) -> String {
         switch backend {
         case let clef as CloudflareClefClient: return clef.model.rawValue
+        case is GeminiDecisionClient: return GeminiDecisionClient.model
         case is TypeSafeClient: return "typesafe"
         default: return "none"
         }
