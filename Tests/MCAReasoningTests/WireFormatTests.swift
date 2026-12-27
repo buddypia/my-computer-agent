@@ -230,18 +230,25 @@ struct WireFormatTests {
         #expect(thinking["thinkingBudget"] == nil)
     }
 
-    /// Helium takes "minimal". The other Gemini 4 models answer it with HTTP 400.
-    @Test("Gemini gets minimal only where it is taken, and low elsewhere", arguments: [
-        ("gemini-helium", "minimal"), ("gemini-3.5-flash-lite", "minimal"), ("gemini-3.1-flash-lite", "minimal"), ("gemini-3.8-flash", "low"), ("gemini-4-hydrogen", "low"), ("gemini-4-neon", "low"),
-    ])
-    func geminiMinimalThinkingLevel(model: String, level: String) throws {
-        let body = GeminiExecutor(model: model, apiKey: "k")
+    @Test("Gemini maps minimal reasoning to low thinkingLevel")
+    func geminiMinimalThinkingLevel() throws {
+        let body = GeminiExecutor(model: "gemini-4-hydrogen", apiKey: "k")
             .buildBody(Self.request(reasoning: .minimal))
 
         let config = try #require(body["generationConfig"] as? [String: Any])
         let thinking = try #require(config["thinkingConfig"] as? [String: Any])
-        #expect(thinking["thinkingLevel"] as? String == level)
+        #expect(thinking["thinkingLevel"] as? String == "low")
         #expect(thinking["thinkingBudget"] == nil)
+    }
+
+    /// The models that do not take "minimal" answer it with HTTP 400.
+    @Test("Gemini gets minimal where it is taken, and low elsewhere", arguments: [
+        ("gemini-helium", "minimal"), ("gemini-3.5-flash-lite", "minimal"), ("gemini-3.1-flash-lite", "minimal"),
+        ("gemini-3.8-flash", "low"), ("gemini-4-neon", "low"),
+    ])
+    func geminiLeastThinkingLevel(model: String, level: String) throws {
+        let body = GeminiExecutor(model: model, apiKey: "k").buildBody(Self.request(reasoning: .minimal))
+        #expect(body.object("generationConfig")?.object("thinkingConfig")?.string("thinkingLevel") == level)
     }
 
     @Test("Gemini omits thinkingConfig on models without reasoning capability")
