@@ -178,8 +178,9 @@ public enum OperatorAction: Sendable, Equatable {
         }
         let effects = """
             What this input does by itself. none: nothing that matters outside this screen, or easily undone \
-            (opening, selecting, writing a draft). send: sends, posts, publishes, submits or shares. delete: deletes \
-            or overwrites. pay: buys or pays. permission: grants access or accepts terms. install: installs. run: runs a command.
+            (opening, selecting, writing a draft, saving the user's own note, setting or appointment). send: sends, \
+            posts, publishes, submits or shares, so that other people get to see it. delete: deletes or overwrites. \
+            pay: buys or pays. permission: grants access or accepts terms. install: installs. run: runs a command.
             """
         let effect: [String: Any] = ["type": "string", "enum": OperatorEffect.allCases.map(\.rawValue), "description": effects]
         let shortEffect: [String: Any] = ["type": "string", "enum": OperatorEffect.allCases.map(\.rawValue), "description": "As for click."]
