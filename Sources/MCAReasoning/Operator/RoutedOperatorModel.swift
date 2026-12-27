@@ -3,8 +3,9 @@ import MCACore
 
 /// The operator on whichever vision model the user has a key for.
 ///
-/// The fallback for people without an OpenAI key. It works the same way and is
-/// slower: every step is a request of its own, and nothing can be handed over early.
+/// For people with neither a Gemini nor an OpenAI key, which have clients of their own, and
+/// for models older than those clients. It works the same way with less: no head start, no
+/// forced structured answers and no web search.
 public struct RoutedOperatorModel: OperatorModel {
     private let reference: ModelRef
     private let executor: any LanguageModelExecuting
@@ -62,7 +63,7 @@ public struct RoutedOperatorModel: OperatorModel {
     }
 
     public func search(_ query: String) async throws -> String {
-        throw OperatorFailure.other("Web search needs an OpenAI key.")
+        throw OperatorFailure.other("Web search needs a Gemini or an OpenAI key.")
     }
 
     public func close() async {}

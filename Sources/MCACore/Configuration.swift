@@ -12,7 +12,7 @@ public enum TranscriptionEngine: String, Codable, Sendable, CaseIterable {
         case .apple:
             return "macOS (On-Device)"
         case .gemini:
-            return "Gemini Hydrogen (Cloud)"
+            return "Gemini Helium (Cloud)"
         }
     }
 }
@@ -20,10 +20,10 @@ public enum TranscriptionEngine: String, Codable, Sendable, CaseIterable {
 /// Where a model lives and which adapter can talk to it.
 public struct ModelRef: Codable, Sendable, Hashable {
     public var provider: String   // "gemini" | "anthropic" | "openai-compatible" | "apple"
-    public var model: String      // e.g. "gemini-4-hydrogen"
-    /// Optional per-route override of thinking depth. Gemini 3.x / 4 map
-    /// `minimal` to `low` (they reject minimal), Anthropic maps to 0 / no thinking,
-    /// and other providers map as close as they can or drop if unsupported.
+    public var model: String      // e.g. "gemini-helium"
+    /// Optional per-route override of thinking depth. Gemini models that reject
+    /// `minimal` get `low`, Anthropic maps it to no thinking, and other providers
+    /// map as close as they can or drop it if unsupported.
     public var reasoningLevel: ReasoningLevel?
 
     public init(provider: String, model: String, reasoningLevel: ReasoningLevel? = nil) {
@@ -82,7 +82,7 @@ public struct RoutingPolicy: Codable, Sendable {
         self.maxOutputTokens = maxOutputTokens
     }
 
-    /// Current defaults as of 2026-11 (Gemini 4 Hydrogen, GA 2026-11-12). See docs/architecture_v2_design_proposals.md §3.
+    /// Current defaults as of 2026-12 (Gemini Helium, GA 2026-12-18). See docs/architecture_v2_design_proposals.md §3.
     public static let `default` = RoutingPolicy(
         routes: [
             .triage: ModelRef(provider: "apple", model: "system"),
@@ -120,16 +120,20 @@ public struct RoutingPolicy: Codable, Sendable {
     )
 
     /// The Gemini model a saved route is moved to when its model is legacy.
-    public static let currentGeminiModel = "gemini-4-hydrogen"
+    public static let currentGeminiModel = "gemini-helium"
 
-    /// Gemini IDs a saved config.json may still name: the previous app default
-    /// (`gemini-3.8-flash`) and models Google has shut down or deprecated.
+    /// Gemini IDs a saved config.json may still name: the previous app defaults
+    /// (`gemini-4-hydrogen`, `gemini-3.8-flash`) and older models that Google has shut
+    /// down, no longer offers (`gemini-3.7-flash` is answered by 3.8) or advises to leave.
     /// `save()` writes the whole routing table, so a file saved under an older
     /// build pins every route to the old default; without this, changing the
     /// default in code never reaches an existing install.
     public static let legacyGeminiModels: Set<String> = [
+        "gemini-4-hydrogen",
         "gemini-3.8-flash",
+        "gemini-3.7-flash",
         "gemini-3.6-flash",
+        "gemini-3.5-flash",
         "gemini-3-flash-preview",
         "gemini-3-pro-preview",
         "gemini-3.1-pro-preview",

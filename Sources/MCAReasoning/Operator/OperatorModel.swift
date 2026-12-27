@@ -87,6 +87,21 @@ public enum OperatorFailure: Error, Sendable, Equatable {
     /// The step limit was reached.
     case tooLong
     case other(String)
+
+    init(_ error: LanguageModelError) {
+        self = switch error {
+        case .missingCredentials: .noKey
+        case .http(401, _), .http(403, _): .badKey
+        // Google's answer to a key that does not exist.
+        case .http(400, let body) where body.contains("API_KEY_INVALID"): .badKey
+        case .http(402, _): .outOfCredit
+        case .transport(let message): .offline(message)
+        case .http(let status, let body):
+            // Every provider puts its sentence there. The rest is for programs.
+            .other(parseJSONObject(body)?.object("error")?.string("message").map { "\($0) (HTTP \(status))" } ?? error.description)
+        default: .other(error.description)
+        }
+    }
 }
 
 /// A model that can operate a screen.

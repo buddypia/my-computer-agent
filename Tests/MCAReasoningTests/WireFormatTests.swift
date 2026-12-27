@@ -88,6 +88,9 @@ struct WireFormatTests {
         let result = try #require(
             allParts.compactMap { $0["functionResponse"] as? [String: Any] }.first)
         #expect(result["name"] as? String == "search_context")
+        // Google asks for the call's id in its result.
+        #expect(call["id"] as? String == "call_1")
+        #expect(result["id"] as? String == "call_1")
 
         let tools = try #require(body["tools"] as? [[String: Any]])
         #expect(tools.first?["functionDeclarations"] != nil)
@@ -238,6 +241,16 @@ struct WireFormatTests {
         #expect(thinking["thinkingBudget"] == nil)
     }
 
+    /// The models that do not take "minimal" answer it with HTTP 400.
+    @Test("Gemini gets minimal where it is taken, and low elsewhere", arguments: [
+        ("gemini-helium", "minimal"), ("gemini-3.5-flash-lite", "minimal"), ("gemini-3.1-flash-lite", "minimal"),
+        ("gemini-3.8-flash", "low"), ("gemini-4-neon", "low"),
+    ])
+    func geminiLeastThinkingLevel(model: String, level: String) throws {
+        let body = GeminiExecutor(model: model, apiKey: "k").buildBody(Self.request(reasoning: .minimal))
+        #expect(body.object("generationConfig")?.object("thinkingConfig")?.string("thinkingLevel") == level)
+    }
+
     @Test("Gemini omits thinkingConfig on models without reasoning capability")
     func geminiNonReasoningModel() throws {
         let body = GeminiExecutor(model: "gemini-1.5-flash", apiKey: "k")
@@ -248,13 +261,15 @@ struct WireFormatTests {
     }
 
     /// A model the check does not recognise silently loses its reasoning level
-    /// and runs at the API's default — "high" on Gemini 4.
-    @Test("Gemini 3 and 4 models are recognised as reasoning models")
+    /// and runs at the API's default — "high" on Gemini 4 and Helium.
+    @Test("Gemini 3, 4 and later models are recognised as reasoning models")
     func geminiReasoningModels() {
+        #expect(GeminiExecutor.supportsReasoning(model: RoutingPolicy.currentGeminiModel))
         #expect(GeminiExecutor.supportsReasoning(model: "gemini-4-hydrogen"))
         #expect(GeminiExecutor.supportsReasoning(model: "gemini-4-argon"))
         #expect(GeminiExecutor.supportsReasoning(model: "gemini-3.8-flash"))
         #expect(!GeminiExecutor.supportsReasoning(model: "gemini-1.5-flash"))
+        #expect(!GeminiExecutor.supportsReasoning(model: "gemini-2.0-flash"))
     }
 
     @Test("Gemini 2.5 uses thinkingBudget")

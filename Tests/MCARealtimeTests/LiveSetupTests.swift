@@ -19,7 +19,7 @@ struct LiveSetupTests {
 
     @Test("the model is sent fully qualified")
     func modelIsQualified() {
-        #expect(setup()["model"] as? String == "models/gemini-3.8-live")
+        #expect(setup()["model"] as? String == "models/gemini-live-1")
     }
 
     /// Both transcriptions are what the caption and the stored conversation are
@@ -38,8 +38,8 @@ struct LiveSetupTests {
         #expect(config?["responseModalities"] as? [String] == ["AUDIO"])
     }
 
-    /// gemini-3.8-live refuses a thinking level during setup — and the refusal
-    /// arrives as a close code, so it would look like a dead voice button.
+    /// With a level, gemini-live-1 thinks in the background and `turnComplete` no
+    /// longer means that it is done, which is what the session goes by.
     @Test("no thinking level is sent")
     func noThinkingConfig() {
         let config = setup()["generationConfig"] as? [String: Any]

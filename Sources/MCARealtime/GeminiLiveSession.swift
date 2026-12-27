@@ -68,8 +68,8 @@ public actor GeminiLiveSession {
     private let systemInstruction: String
     /// Whether the model may search the web mid-conversation.
     private let webSearchEnabled: Bool
-    /// `gemini-3.1-flash-live-preview` is legacy; Google points it here.
-    public static let defaultModel = "gemini-3.8-live"
+    /// Google points `gemini-3.8-live` and `gemini-4-live` here.
+    public static let defaultModel = "gemini-live-1"
     /// The Live API expects 16 kHz mono PCM on input; output arrives at 24 kHz.
     public static let inputSampleRate: Double = 16_000
     public static let outputSampleRate: Double = 24_000
@@ -182,9 +182,9 @@ public actor GeminiLiveSession {
     ) -> [String: Any] {
         var setup: [String: Any] = [
             "model": "models/\(model)",
-            // No `thinkingConfig`: gemini-3.8-live reasons interleaved with
-            // speech and does not accept a thinking level. Hard questions
-            // belong on the text route.
+            // No `thinkingConfig`: left out, gemini-live-1 answers at its
+            // fastest, and `turnComplete` still means that it is done. Hard
+            // questions belong on the text route.
             "generationConfig": [
                 "responseModalities": ["AUDIO"],
             ],

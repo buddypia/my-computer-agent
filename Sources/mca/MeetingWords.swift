@@ -10,9 +10,9 @@ enum MeetingWords {
     static var noKey: Problem {
         var problem = OperatorWords.problem(.noKey, with: nil)
         problem.text = localized(
-            "To help in a meeting, this app needs your OpenAI API key.",
-            "会議を手伝うには、OpenAI の API キーが必要です。",
-            "회의를 도우려면 OpenAI API 키가 필요합니다.")
+            "To help in a meeting, this app needs an API key for Gemini or OpenAI.",
+            "会議を手伝うには、Gemini か OpenAI の API キーが必要です。",
+            "회의를 도우려면 Gemini 또는 OpenAI API 키가 필요합니다.")
         return problem
     }
 

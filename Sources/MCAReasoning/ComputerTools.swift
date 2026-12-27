@@ -872,7 +872,7 @@ public struct TypeSafeActTool: AgentTool {
         ToolDefinition(
             name: "typesafe_act",
             description: """
-                Autonomous desktop GUI action powered by the TypeSafe Jev System One model (<200ms). \
+                Autonomous desktop GUI action, decided by a fast System One model. \
                 Inspects the currently active window, matches candidates against the user's goal, and automatically \
                 performs the necessary click, double-click, or text typing action. Use this when the user asks \
                 to click, type, press a button, or interact with what is currently on the screen.

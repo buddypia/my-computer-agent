@@ -5,8 +5,9 @@ import MCASensing
 
 /// Picks the model behind System One for the app and CLI.
 ///
-/// `MCA_SYSTEM_ONE` picks one (`typesafe`, `clef`, `clef-flash`, `local` / `gemma` / `embeddinggemma`, `offline`). Otherwise a
-/// TypeSafe key wins, then the offline heuristics. Clef is opt-in only: it sends the
+/// `MCA_SYSTEM_ONE` picks one (`gemini`, `typesafe`, `clef`, `clef-flash`, `local` / `gemma` / `embeddinggemma`, `offline`).
+/// Otherwise a Gemini key wins, as it does everywhere else in the app, then a TypeSafe
+/// key, then the offline heuristics. Clef is opt-in only: it sends the
 /// request and on-screen labels (and sometimes a screenshot) to Cloudflare, which a
 /// cf auth login alone does not mean the user agreed to. Library defaults stay on
 /// a keyless `TypeSafeClient()` so tests never reach the network by accident.
@@ -30,8 +31,10 @@ public enum SystemOneBackend {
         secrets: SecretStore
     ) -> any TypeSafeEvaluating {
         let gemmaModel = model ?? environment["MCA_EMBEDDING_GEMMA_MODEL"]
+        let credentials = CredentialStore(environment: environment, secrets: secrets)
         switch environment["MCA_SYSTEM_ONE"]?.lowercased() {
-        case "typesafe": return TypeSafeClient.configured(credentials: CredentialStore(environment: environment, secrets: secrets))
+        case "gemini", GeminiDecisionClient.model: return GeminiDecisionClient.configured(credentials: credentials)
+        case "typesafe": return TypeSafeClient.configured(credentials: credentials)
         case "clef": return CloudflareClefClient(model: .clef)
         case "clef-flash": return CloudflareClefClient(model: .clefFlash)
         case "embeddinggemma", "embeddinggemma2", "gemma", "local":
@@ -40,7 +43,9 @@ public enum SystemOneBackend {
         default:
             let localGemma = EmbeddingGemmaClient(model: gemmaModel, environment: environment)
             if localGemma.isConfigured { return localGemma }
-            let typeSafe = TypeSafeClient.configured(credentials: CredentialStore(environment: environment, secrets: secrets))
+            let gemini = GeminiDecisionClient.configured(credentials: credentials)
+            if gemini.hasKey { return gemini }
+            let typeSafe = TypeSafeClient.configured(credentials: credentials)
             return typeSafe.hasKey ? typeSafe : Offline()
         }
     }

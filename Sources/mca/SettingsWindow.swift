@@ -149,19 +149,19 @@ final class SettingsModel {
 
     static let providers: [(id: String, title: String, hint: LocalizedText)] = [
         (
-            "openai-compatible", "OpenAI",
+            "gemini", "Google Gemini",
             (
-                "Talk to It and the meeting assistant run on this. Also a fallback for chat answers.",
-                "「話しかけて操作」と会議アシスタントが使います。チャットの回答のフォールバックにもなります。",
-                "‘말로 시키기’와 회의 도우미가 사용합니다. 채팅 답변의 대체 경로이기도 합니다."
+                "Talk to It, the meeting assistant, chat, live conversation, advice about the screen and GUI decisions all run on this. Use a key with billing turned on: on Google's free tier, what is sent, pictures of your screen included, may be used to improve its products.",
+                "「話しかけて操作」、会議アシスタント、チャット、リアルタイム会話、画面についての助言、GUI 判定のすべてが使います。課金を有効にしたキーを使ってください。Google の無料枠では、画面の画像を含む送信内容が、製品の改善に使われることがあります。",
+                "‘말로 시키기’, 회의 도우미, 채팅, 실시간 대화, 화면에 대한 조언, GUI 판정이 모두 사용합니다. 결제를 켠 키를 쓰세요. Google 무료 등급에서는 화면 이미지를 포함해 보낸 내용이 제품 개선에 쓰일 수 있습니다."
             )
         ),
         (
-            "gemini", "Google Gemini",
+            "openai-compatible", "OpenAI",
             (
-                "Chat, live conversation and advice about the screen. Stands in for OpenAI when that has no key.",
-                "チャット、リアルタイム会話、画面についての助言が使います。OpenAI のキーがないときは、その代わりにも使います。",
-                "채팅, 실시간 대화, 화면에 대한 조언이 사용합니다. OpenAI 키가 없을 때는 그 대신으로도 사용합니다."
+                "Stands in for Gemini in Talk to It and the meeting assistant when that has no key. Also a fallback for chat answers.",
+                "Gemini のキーがないとき、「話しかけて操作」と会議アシスタントが代わりに使います。チャットの回答のフォールバックにもなります。",
+                "Gemini 키가 없을 때 ‘말로 시키기’와 회의 도우미가 대신 사용합니다. 채팅 답변의 대체 경로이기도 합니다."
             )
         ),
         (
@@ -171,9 +171,9 @@ final class SettingsModel {
         (
             "typesafe", "TypeSafe AI (Jev)",
             (
-                "System One model for low-latency desktop automation and GUI grounding.",
-                "超高速デスクトップ自動化・UI判定用の System One (Jev) モデルです。",
-                "초저지연 데스크톱 자동화 및 UI 판정용 System One (Jev) 모델입니다."
+                "Stands in for Gemini in GUI decisions when that has no key.",
+                "Gemini のキーがないとき、GUI 判定が代わりに使います。",
+                "Gemini 키가 없을 때 GUI 판정이 대신 사용합니다."
             )
         ),
     ]
@@ -653,7 +653,7 @@ private struct HowToUse: View {
 
     var body: some View {
         let talk = chord(.toggleVoice), type = chord(.ask), meeting = chord(.meeting), reply = chord(.meetingReply)
-        let provider = model.operatorProvider ?? "OpenAI"
+        let provider = model.operatorProvider ?? "Google Gemini"
         VStack(alignment: .leading, spacing: 10) {
             row("cursorarrow.motionlines", localized(
                 "\(talk): say what to do, or ask about what is on the screen. \(type) does the same in writing. The stop button, Esc twice or “stop” "
@@ -706,7 +706,7 @@ private struct SpeechLanguagePicker: View {
                     get: { model.transcriptionEngine },
                     set: { model.setTranscriptionEngine($0) })
             ) {
-                Text(localized("Gemini Hydrogen (Cloud / High Accuracy)", "Gemini Hydrogen (クラウド・高精度)", "Gemini Hydrogen (클라우드·고정밀)")).tag(TranscriptionEngine.gemini)
+                Text(localized("Gemini Helium (Cloud / High Accuracy)", "Gemini Helium (クラウド・高精度)", "Gemini Helium (클라우드·고정밀)")).tag(TranscriptionEngine.gemini)
                 Text(localized("macOS (On-Device / Private)", "macOS (オンデバイス・完全ローカル)", "macOS (온디바이스·완전 로컬)")).tag(TranscriptionEngine.apple)
             }
             .pickerStyle(.segmented)
@@ -714,9 +714,9 @@ private struct SpeechLanguagePicker: View {
             if model.transcriptionEngine == .gemini {
                 note(
                     localized(
-                        "Uses Gemini Hydrogen multimodal AI for accurate transcription, eliminating homophone errors and verbal fillers.",
-                        "Gemini Hydrogen による高精度認識を使用します。文脈に応じて同音異義語の誤変換や不要なフィラーを自動補正します。",
-                        "Gemini Hydrogen 고정밀 인식을 사용합니다. 문맥에 맞게 동음이의어 오타와 불필요한 추임새를 자동으로 보정합니다."),
+                        "Uses Gemini Helium multimodal AI for accurate transcription, eliminating homophone errors and verbal fillers.",
+                        "Gemini Helium による高精度認識を使用します。文脈に応じて同音異義語の誤変換や不要なフィラーを自動補正します。",
+                        "Gemini Helium 고정밀 인식을 사용합니다. 문맥에 맞게 동음이의어 오타와 불필요한 추임새를 자동으로 보정합니다."),
                     symbol: "sparkles",
                     tint: .blue)
             } else {
@@ -1182,29 +1182,31 @@ private struct ModelSettings: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if model.keySources["openai-compatible"] == nil {
+                if model.keySources["gemini"] == nil {
                     CalloutBox(tint: model.keySources.isEmpty ? .red : .orange, symbol: "key") {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(localized(
-                                "Add an OpenAI API key to get started",
-                                "まず OpenAI の API キーを登録してください",
-                                "먼저 OpenAI API 키를 등록하세요"))
+                                "Add a Gemini API key to get started",
+                                "まず Gemini の API キーを登録してください",
+                                "먼저 Gemini API 키를 등록하세요"))
                                 .font(.system(size: 12, weight: .semibold))
                             Text(localized(
                                 """
-                                Talk to It and the meeting assistant are made for it: they answer in \
-                                about a second. With only a Gemini key they work, but slower and less \
-                                reliably. Keys are kept in your login keychain, not in a config file.
+                                Talk to It, the meeting assistant, chat and live conversation all run on \
+                                this one key. With only an OpenAI key, live conversation and the advice \
+                                the app offers on its own do not work. \
+                                Keys are kept in your login keychain, not in a config file.
                                 """,
                                 """
-                                「話しかけて操作」と会議アシスタントは OpenAI 向けに作られていて、1 秒ほどで\
-                                応答します。Gemini のキーだけでも動きますが、遅く、不確かになります。\
+                                「話しかけて操作」、会議アシスタント、チャット、リアルタイム会話のすべてが、\
+                                このキー 1 つで使えます。OpenAI のキーだけの場合は、リアルタイム会話と、\
+                                アプリが自分から出す助言が使えません。\
                                 キーは設定ファイルではなくログインキーチェーンに保存されます。
                                 """,
                                 """
-                                ‘말로 시키기’와 회의 도우미는 OpenAI 에 맞춰 만들어져 약 1초 만에 응답합니다. \
-                                Gemini 키만으로도 동작하지만 더 느리고 덜 정확합니다. 키는 설정 파일이 아니라 \
-                                로그인 키체인에 저장됩니다.
+                                ‘말로 시키기’, 회의 도우미, 채팅, 실시간 대화를 모두 이 키 하나로 쓸 수 있습니다. \
+                                OpenAI 키만 있으면 실시간 대화와 앱이 먼저 건네는 조언을 쓸 수 없습니다. \
+                                키는 설정 파일이 아니라 로그인 키체인에 저장됩니다.
                                 """))
                                 .font(.system(size: 11))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1295,9 +1297,9 @@ private struct ModelSettings: View {
 
                     Label(
                         localized(
-                            "Used for 30-50ms System One GUI grounding and local semantic memory search (256d MRL vectors).",
-                            "30-50msの超高速 System One GUI 判定およびローカルメモリのベクトル検索（256d MRL）に使用されます。",
-                            "30-50ms 초고속 System One GUI 판정 및 로컬 메모리 벡터 검색(256d MRL)에 사용됩니다."
+                            "Used for local semantic memory search (256d MRL vectors), and for GUI decisions too when the app is started with MCA_SYSTEM_ONE=local.",
+                            "ローカルメモリのベクトル検索（256d MRL）に使います。MCA_SYSTEM_ONE=local を付けて起動すると、GUI 判定にも使います。",
+                            "로컬 메모리 벡터 검색(256d MRL)에 사용합니다. MCA_SYSTEM_ONE=local로 실행하면 GUI 판정에도 사용합니다."
                         ),
                         systemImage: "bolt.badge.clock.fill"
                     )
@@ -1489,6 +1491,7 @@ private struct ProviderRow: View {
             }
 
             Text(localized(provider.hint)).font(.system(size: 10)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             if case .environment(let variable) = source {
                 Text(environmentNote(variable))

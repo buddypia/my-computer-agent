@@ -108,11 +108,7 @@ public actor OpenAIResponsesSocket: OperatorModel {
 
     public func search(_ query: String) async throws -> String {
         let request = OperatorRequest(
-            instructions: """
-                Answer from the web in at most three short sentences, in the language of the question. \
-                Say what is established and what is not. Plain text, no Markdown.
-                """,
-            tools: [], items: [.user(query, picture: nil)])
+            instructions: OperatorPrompt.search, tools: [], items: [.user(query, picture: nil)])
         let socket = searching ?? OpenAIResponsesSocket(
             models: models, key: key, patience: patience, maximumAge: maximumAge, connect: connect)
         searching = socket

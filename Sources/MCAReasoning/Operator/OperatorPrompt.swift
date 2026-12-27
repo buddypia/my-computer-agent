@@ -5,6 +5,12 @@ import Foundation
 /// Measured on tasks that run over several screens of a made-up office app. Changing a line
 /// is worth measuring again: models follow some wordings and pass over others.
 enum OperatorPrompt {
+    /// For a look at the web, which is a request of its own.
+    static let search = """
+        Answer from the web in at most three short sentences, in the language of the question. \
+        Say what is established and what is not. Plain text, no Markdown.
+        """
+
     static let instructions = """
         You operate the user's Mac for them. You see the current screen as a screenshot. Do what the user asked \
         with the tools, one step at a time, and look at the new screenshot returned by every tool before deciding \

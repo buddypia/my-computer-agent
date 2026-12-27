@@ -156,16 +156,16 @@ enum OperatorWords {
     // MARK: - What went wrong
 
     static func problem(_ failure: OperatorFailure, with engine: OperatorEngine?) -> Problem {
-        let provider = engine?.provider ?? "OpenAI"
+        let provider = engine?.provider ?? "Google Gemini"
         let keys = Problem.Place.settings(.models)
         let permissions = (title: localized("Open permissions", "許可の設定を開く", "권한 설정 열기"), place: Problem.Place.settings(.permissions))
         switch failure {
         case .noKey:
             return Problem(
                 text: localized(
-                    "To see and operate the screen, this app needs your OpenAI API key.",
-                    "画面を見て操作するには、OpenAI の API キーが必要です。",
-                    "화면을 보고 조작하려면 OpenAI API 키가 필요합니다."),
+                    "To see and operate the screen, this app needs an API key for Gemini or OpenAI.",
+                    "画面を見て操作するには、Gemini か OpenAI の API キーが必要です。",
+                    "화면을 보고 조작하려면 Gemini 또는 OpenAI API 키가 필요합니다."),
                 remedy: (localized("Add the key", "キーを登録する", "키 등록하기"), keys))
         case .badKey:
             return Problem(

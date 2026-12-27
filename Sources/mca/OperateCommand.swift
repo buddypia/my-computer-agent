@@ -61,7 +61,8 @@ enum OperateCommand {
                        mca operate [--yes] [--only <bundle id>] [--trace <folder>] [--key-from-stdin] <instruction> [<instruction> …]
 
                 Asks here before it sends, deletes, installs, allows or runs something. --yes agrees to all of that,
-                and not to spending money. Escape twice, or the mouse, stops it.
+                and not to spending money. Escape twice, or the mouse, stops it. --key-from-stdin takes a Gemini or an
+                OpenAI key.
                 """)
             exit(2)
         }
@@ -121,10 +122,11 @@ enum OperateCommand {
 
     private static func operate(_ options: Options, key: String?) async {
         let log = stopwatch()
-        let socket = OpenAIResponsesSocket { key ?? CredentialStore().key(for: "openai-compatible") }
+        guard let engine = OperatorEngine.forCommand(key: key) else { return print(OperatorWords.problem(.noKey, with: nil).text) }
+        log("model: \(engine.provider)")
         let monitor = HumanInputMonitor()
         let session = OperatorSession(
-            model: options.traceFolder.map { TracingModel(model: socket, folder: $0, log: log) } ?? socket,
+            model: options.traceFolder.map { TracingModel(model: engine.model, folder: $0, log: log) } ?? engine.model,
             desktop: MacDesktop(), settings: .init(actsWithoutAsking: false),
             confirm: { @MainActor request in
                 log("confirm: \(request.effect) \(request.action)")
@@ -199,7 +201,7 @@ enum OperateCommand {
         print("screen recording: \(CGPreflightScreenCaptureAccess() ? "granted" : "missing")")
         print("accessibility:    \(AXIsProcessTrusted() ? "granted" : "missing")")
         print("microphone:       \(microphone)")
-        print("openai key:       \(CredentialStore().key(for: "openai-compatible") == nil ? "missing" : "present")")
+        print("model:            \(OperatorEngine.forCommand(key: nil)?.provider ?? "no key")")
         print("idle seconds:     \(Int(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .init(rawValue: ~0)!)))")
         points.forEach(describe)
     }

@@ -70,7 +70,7 @@ public final class MeetingPanelModel {
     /// Only the newest suggestion, for when the meeting needs the room.
     public var isCompact = false { didSet { onResize() } }
     /// Who receives the words, for the introduction.
-    public var provider = "OpenAI"
+    public var provider = "Google Gemini"
 
     @ObservationIgnored public var onStart: () -> Void = {}
     @ObservationIgnored public var onEnd: () -> Void = {}

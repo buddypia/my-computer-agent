@@ -14,19 +14,48 @@ struct OperatorEngine {
     /// Where more credit is bought.
     var billing: URL?
 
-    /// OpenAI when there is a key for it, as it takes a step in under a second. Otherwise
-    /// whichever other model can see.
+    /// The first model on the route for screens that has a key: Gemini, unless the user's
+    /// configuration says otherwise. One with a client made for this goes before one without.
     @MainActor
-    static func available(from router: ModelRouter) -> OperatorEngine? {
-        if CredentialStore().key(for: "openai-compatible") != nil {
-            return OperatorEngine(
-                model: OpenAIResponsesSocket { CredentialStore().key(for: "openai-compatible") }, provider: "OpenAI",
-                billing: URL(string: "https://platform.openai.com/settings/organization/billing"))
+    static func available(from router: ModelRouter, credentials: CredentialStore = CredentialStore()) -> OperatorEngine? {
+        search: for route in router.usableChain(for: .vision) {
+            switch route.provider {
+            // Gemini 2 takes no picture in the result of a call, which is where the client puts it.
+            // It goes the general way: the screen must not end up with a company further down.
+            case "gemini" where route.model.hasPrefix("gemini-2"): break search
+            case "gemini": return gemini(route.model) { credentials.key(for: "gemini") }
+            case "openai-compatible": return openAI { credentials.key(for: "openai-compatible") }
+            default: continue
+            }
         }
         return RoutedOperatorModel(router: router).map { model in
             OperatorEngine(
                 model: model, provider: SettingsModel.providers.first { $0.id == model.provider }?.title ?? model.provider)
         }
+    }
+
+    /// For the command line: on the key that was handed over, or else what the app would use.
+    @MainActor
+    static func forCommand(key: String?) -> OperatorEngine? {
+        guard let key else {
+            let configuration = (try? AgentConfiguration.load()) ?? AgentConfiguration()
+            return available(from: ModelRouter(policy: configuration.routing, credentials: CredentialStore()))
+        }
+        // Anthropic's begin like OpenAI's. No key may go to a company it is not from.
+        if key.hasPrefix("sk-ant-") { return nil }
+        return key.hasPrefix("sk-") ? openAI { key } : gemini(RoutingPolicy.currentGeminiModel) { key }
+    }
+
+    private static func gemini(_ model: String, key: @escaping @Sendable () -> String?) -> OperatorEngine {
+        OperatorEngine(
+            model: GeminiOperatorModel(model: model, key: key), provider: "Google Gemini",
+            billing: URL(string: "https://aistudio.google.com/billing"))
+    }
+
+    private static func openAI(key: @escaping @Sendable () -> String?) -> OperatorEngine {
+        OperatorEngine(
+            model: OpenAIResponsesSocket(key: key), provider: "OpenAI",
+            billing: URL(string: "https://platform.openai.com/settings/organization/billing"))
     }
 }
 

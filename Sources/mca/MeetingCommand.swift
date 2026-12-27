@@ -59,19 +59,22 @@ enum MeetingCommand {
             exit(2)
         }
         let key = options.keyFromStandardInput ? readLine(strippingNewline: true) : nil
-        let model = OpenAIResponsesSocket { key ?? CredentialStore().key(for: "openai-compatible") }
+        guard let engine = OperatorEngine.forCommand(key: key) else {
+            print(MeetingWords.noKey.text)
+            exit(1)
+        }
         // A meeting lives on the main actor, which has to be free for it.
         let application = NSApplication.shared
         application.setActivationPolicy(.prohibited)
         Task {
-            if options.transcripts.isEmpty { await attend(options, model) } else { await read(options, model) }
+            if options.transcripts.isEmpty { await attend(options, engine) } else { await read(options, engine.model) }
             exit(0)
         }
         application.run()
     }
 
     /// Goes through a whole meeting, and prints what the panel would show.
-    private static func attend(_ options: Options, _ model: OpenAIResponsesSocket) async {
+    private static func attend(_ options: Options, _ engine: OperatorEngine) async {
         do {
             func recording(_ path: String?) throws -> Recording? { try path.map { try Recording(URL(filePath: $0)) } }
             var recordings: [SpeechInput.Source: Recording] = [:]
@@ -89,7 +92,7 @@ enum MeetingCommand {
             panel.language = Localization.shared.speechLanguage ?? .english
             // Both begin when both can be heard, as they do in a meeting that is already going on.
             var ready = 0
-            let meeting = Meeting(model: panel, engine: OperatorEngine(model: model, provider: "OpenAI"), environment: .init(
+            let meeting = Meeting(model: panel, engine: engine, environment: .init(
                 listen: { source, locale, onPreparing, onEvent in
                     guard let recording = recordings[source] else {
                         guard options.live != nil else { return }
@@ -147,7 +150,7 @@ enum MeetingCommand {
         }
     }
 
-    private static func read(_ options: Options, _ model: OpenAIResponsesSocket) async {
+    private static func read(_ options: Options, _ model: any OperatorModel) async {
         var profile = MeetingProfile()
         profile.about = options.about
         let advisor = MeetingAdvisor(model: model, profile: profile, language: LanguagePreference.automatic.resolved())

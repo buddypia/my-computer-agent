@@ -186,3 +186,24 @@ Two independent source hypotheses were tested and reverted under the unchanged p
 | Interpret a search request as text entry only when the current observation exposes an `AXSearchField` | 51/54 | 25/28 | REVERT (train-only gain) |
 
 The attempts and aggregate outcomes are retained in `history.jsonl`. Neither changed the final source, grader, floor, baseline, or heldout cases. As noted above, the heldout file was accidentally exposed to this session earlier; do not treat this session's heldout score as an independent blind acceptance result.
+
+## online 測定（2026-12-28, Gemini Decision 2 と TypeSafe Jev）
+
+利用者の決定により、Gemini のキーがあれば `gemini-decision-2` を既定にした。その前に、同じ 82 ケースを 2 回ずつ流して Jev と比べた。
+
+```bash
+MCA_EVAL_ONLINE=1 MCA_SYSTEM_ONE=gemini MCA_EVAL_REPORT=.tmp/eval/online-gemini.json swift test --filter SystemOneEval
+MCA_EVAL_ONLINE=1 MCA_SYSTEM_ONE=typesafe MCA_EVAL_REPORT=.tmp/eval/online-typesafe.json swift test --filter SystemOneEval
+```
+
+| モデル | train | heldout | 2 回で答えが変わったケース | 1 回の実行（82 ケース × 2 回） |
+|---|---|---|---|---|
+| offline（参考） | 50/54 | 25/28 | 0 | — |
+| Jev | 47/54 | 27/28 | 21 | 約 63 秒 |
+| gemini-decision-2 | 49/54 | 27/28 | 0 | 約 83 秒 |
+
+- 正答数の差は train の 2 件で、上に書いたノイズの幅（2 件以内）を出ない。はっきり違うのは、答えがぶれないことである。
+- gemini-decision-2 が落とした train は 5 件。`r-q-ko-report` と `r-q-screenshot-howto` は offline でも落ちる。`d-stagnant-*` の 3 件は、期待値が offline 専用の挙動を書いている（Clef の節の「grader の誤り」）。Jev はこの 5 件に加えて `d-search-for` と `d-ja-search-input` を落とす。
+- 閾値（0.80 / 0.70）は変えていない。
+- eval は画像を渡さない。別に測った 1 回の応答は、テキストのみで 0.5〜0.8 秒、768 px の画像つきで 1.6〜5.5 秒だった（負荷の高い Mac で測定）。
+- offline fallback は変えていない。heldout は集計だけを読み、中身は開いていない。

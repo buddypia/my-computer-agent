@@ -18,16 +18,21 @@ public struct GeminiExecutor: LanguageModelExecuting {
     private let apiKey: String
     private let baseURL: URL
 
+    public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta")!
+
+    /// Named by what cannot think rather than by what can: the current names carry no
+    /// version (`gemini-helium`), and a model missing from a list of those that can
+    /// loses its level and runs at the API's default, which is "high".
     public static func supportsReasoning(model: String) -> Bool {
         let lower = model.lowercased()
-        return lower.contains("gemini-4") || lower.contains("gemini-3")
-            || lower.contains("gemini-2.5") || lower.contains("thinking")
+        return lower.contains("thinking")
+            || (lower.hasPrefix("gemini-") && !lower.hasPrefix("gemini-1.") && !lower.hasPrefix("gemini-2.0"))
     }
 
     public init(
         model: String,
         apiKey: String,
-        baseURL: URL = URL(string: "https://generativelanguage.googleapis.com/v1beta")!,
+        baseURL: URL = GeminiExecutor.defaultBaseURL,
         capabilities: ModelCapabilities? = nil
     ) {
         self.model = model
@@ -53,13 +58,8 @@ public struct GeminiExecutor: LanguageModelExecuting {
             throw LanguageModelError.missingCredentials(provider: "gemini")
         }
 
-        var urlRequest = URLRequest(
-            url: baseURL.appending(path: "models/\(model):streamGenerateContent")
-                .appending(queryItems: [URLQueryItem(name: "alt", value: "sse")]))
-        urlRequest.httpMethod = "POST"
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-        urlRequest.httpBody = try JSONSerialization.data(withJSONObject: buildBody(request))
+        let urlRequest = try Self.streamingRequest(
+            model: model, apiKey: apiKey, baseURL: baseURL, body: buildBody(request))
 
         channel.send(.metadata([
             "provider": "gemini",
@@ -74,58 +74,93 @@ public struct GeminiExecutor: LanguageModelExecuting {
         for try await payload in try await HTTPStreaming.sseLines(for: urlRequest) {
             guard let json = parseJSONObject(payload) else { continue }
 
-            if let metadata = json.object("usageMetadata") {
-                usage = TokenUsage(
-                    inputTokens: metadata.int("promptTokenCount") ?? 0,
-                    cachedInputTokens: metadata.int("cachedContentTokenCount") ?? 0,
-                    outputTokens: metadata.int("candidatesTokenCount") ?? 0,
-                    reasoningTokens: metadata.int("thoughtsTokenCount") ?? 0)
-            }
-
-            guard let candidate = json.array("candidates")?.first else { continue }
-
-            if let reason = candidate.string("finishReason") {
-                switch reason {
-                case "STOP": finish = .stop
-                case "MAX_TOKENS": finish = .length
-                case "SAFETY", "PROHIBITED_CONTENT": finish = .contentFilter
-                default: finish = .stop
-                }
-            }
-
-            for part in candidate.object("content")?.array("parts") ?? [] {
-                // Gemini marks chain-of-thought parts with `thought: true`.
-                // Routing them separately keeps reasoning out of the answer the
-                // user sees and out of anything we persist as content.
-                if let text = part.string("text") {
-                    if part["thought"] as? Bool == true {
-                        channel.send(.reasoning(text))
-                    } else {
-                        channel.send(.text(text))
-                    }
-                }
-                if let call = part.object("functionCall"), let name = call.string("name") {
+            for event in try Self.events(in: json) {
+                switch event {
+                case .usage(let latest): usage = latest
+                case .finished(let reason): finish = reason
+                case .toolCall:
                     sawToolCall = true
-                    let arguments = call["args"] ?? [String: Any]()
-                    let data = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data("{}".utf8)
-                    // Carried, not dropped: sending this call back without its
-                    // signature is rejected outright by Gemini 3, so a question
-                    // that needs a tool fails on the round after the call.
-                    var state: [String: String] = [:]
-                    if let signature = part.string(Self.thoughtSignatureKey), !signature.isEmpty {
-                        state[Self.thoughtSignatureKey] = signature
-                    }
-                    channel.send(.toolCall(ToolCall(
-                        id: "\(name)-\(UUID().uuidString.prefix(8))",
-                        name: name,
-                        arguments: data,
-                        providerState: state)))
+                    channel.send(event)
+                default: channel.send(event)
                 }
             }
         }
 
         channel.send(.usage(usage))
         channel.send(.finished(sawToolCall ? .toolCalls : finish))
+    }
+
+    static func streamingRequest(
+        model: String, apiKey: String, baseURL: URL = defaultBaseURL, body: [String: Any]
+    ) throws -> URLRequest {
+        var request = URLRequest(
+            url: baseURL.appending(path: "models/\(model):streamGenerateContent")
+                .appending(queryItems: [URLQueryItem(name: "alt", value: "sse")]))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    /// What one chunk of a streamed answer says. `usage` counts the answer so far.
+    static func events(in chunk: [String: Any]) throws -> [GenerationEvent] {
+        // Once the stream has begun, the status can only come inside it.
+        if let error = chunk.object("error") {
+            let body = (try? JSONSerialization.data(withJSONObject: chunk)) ?? Data()
+            throw LanguageModelError.http(status: error.int("code") ?? 500, body: String(decoding: body, as: UTF8.self))
+        }
+        var events: [GenerationEvent] = []
+        if let metadata = chunk.object("usageMetadata") {
+            events.append(.usage(TokenUsage(
+                inputTokens: metadata.int("promptTokenCount") ?? 0,
+                cachedInputTokens: metadata.int("cachedContentTokenCount") ?? 0,
+                outputTokens: metadata.int("candidatesTokenCount") ?? 0,
+                reasoningTokens: metadata.int("thoughtsTokenCount") ?? 0)))
+        }
+        // A refused question has no candidates at all.
+        if chunk.object("promptFeedback")?.string("blockReason") != nil {
+            events.append(.finished(.contentFilter))
+        }
+        guard let candidate = chunk.array("candidates")?.first else { return events }
+
+        if let reason = candidate.string("finishReason") {
+            let finish: FinishReason = switch reason {
+            case "STOP": .stop
+            case "MAX_TOKENS": .length
+            case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION": .contentFilter
+            // Mostly a call that is none: MALFORMED_FUNCTION_CALL, UNEXPECTED_TOOL_CALL.
+            default: .error
+            }
+            events.append(.finished(finish))
+        }
+
+        for part in candidate.object("content")?.array("parts") ?? [] {
+            // Gemini marks chain-of-thought parts with `thought: true`.
+            // Routing them separately keeps reasoning out of the answer the
+            // user sees and out of anything we persist as content.
+            if let text = part.string("text") {
+                events.append(part["thought"] as? Bool == true ? .reasoning(text) : .text(text))
+            }
+            if let call = part.object("functionCall"), let name = call.string("name") {
+                let arguments = call["args"] ?? [String: Any]()
+                let data = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data("{}".utf8)
+                // Carried, not dropped: sending this call back without its
+                // signature is rejected outright by Gemini 3, so a question
+                // that needs a tool fails on the round after the call.
+                var state: [String: String] = [:]
+                if let signature = part.string(thoughtSignatureKey), !signature.isEmpty {
+                    state[thoughtSignatureKey] = signature
+                }
+                let id = call.string("id") ?? ""
+                events.append(.toolCall(ToolCall(
+                    id: id.isEmpty ? "\(name)-\(UUID().uuidString.prefix(8))" : id,
+                    name: name,
+                    arguments: data,
+                    providerState: state)))
+            }
+        }
+        return events
     }
 
     static let thoughtSignatureKey = "thoughtSignature"
@@ -178,7 +213,7 @@ public struct GeminiExecutor: LanguageModelExecuting {
                     let arguments = (try? JSONSerialization.jsonObject(with: call.arguments))
                         ?? [String: Any]()
                     var part: [String: Any] = [
-                        "functionCall": ["name": call.name, "args": arguments]
+                        "functionCall": ["id": call.id, "name": call.name, "args": arguments]
                     ]
                     // Required by Gemini 3 whenever the call is replayed. It is
                     // a sibling of `functionCall` within the part, not a field
@@ -199,6 +234,7 @@ public struct GeminiExecutor: LanguageModelExecuting {
             case .toolOutput(let output):
                 let response: [String: Any] = [
                     "functionResponse": [
+                        "id": output.callID,
                         "name": output.name,
                         "response": ["result": output.content],
                     ]
@@ -236,30 +272,7 @@ public struct GeminiExecutor: LanguageModelExecuting {
             generationConfig["maxOutputTokens"] = maxTokens
         }
         if capabilities.contains(.reasoning), let level = request.options.reasoningLevel {
-            let lower = model.lowercased()
-            if lower.contains("gemini-2.5") {
-                // Gemini 2.5 takes a numeric `thinkingBudget`. Budget 0 disables thinking.
-                let budget: Int
-                switch level {
-                case .minimal: budget = 0
-                case .low: budget = 2048
-                case .medium: budget = 4096
-                case .high: budget = 8192
-                }
-                generationConfig["thinkingConfig"] = ["thinkingBudget": budget]
-            } else {
-                // Gemini 3.x and 4 use discrete `thinkingLevel` (low/medium/high;
-                // Gemini 4 also takes xhigh). "minimal" is rejected with HTTP 400
-                // (INVALID_ARGUMENT), so map .minimal to "low" to provide the
-                // lowest latency & cost tier.
-                let wireLevel: String
-                switch level {
-                case .minimal, .low: wireLevel = "low"
-                case .medium: wireLevel = "medium"
-                case .high: wireLevel = "high"
-                }
-                generationConfig["thinkingConfig"] = ["thinkingLevel": wireLevel]
-            }
+            generationConfig["thinkingConfig"] = Self.thinkingConfig(level, model: model)
         }
         if let schema = request.options.responseSchema,
            let object = try? JSONSerialization.jsonObject(with: schema) {
@@ -286,6 +299,27 @@ public struct GeminiExecutor: LanguageModelExecuting {
         }
 
         return body
+    }
+
+    static func thinkingConfig(_ level: ReasoningLevel, model: String) -> [String: Any] {
+        let lower = model.lowercased()
+        if lower.contains("gemini-2.5") {
+            // Gemini 2.5 takes a numeric `thinkingBudget`. Budget 0 disables thinking.
+            let budget = switch level {
+            case .minimal: 0
+            case .low: 2048
+            case .medium: 4096
+            case .high: 8192
+            }
+            return ["thinkingBudget": budget]
+        }
+        // `minimal`, next to no thinking, is taken by these and answered with
+        // HTTP 400 by the others, where `low` is the least there is.
+        // https://aistudio.google.com/docs/thinking
+        let takesMinimal = [
+            "gemini-helium", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview",
+        ].contains(where: lower.hasPrefix)
+        return ["thinkingLevel": level == .minimal && !takesMinimal ? "low" : level.rawValue]
     }
 
     /// Sanitizes a JSON schema structure to conform to Gemini API's OpenAPI subset.

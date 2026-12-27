@@ -345,7 +345,7 @@ public enum ActCommand {
     public static let usage = """
         Usage: mca act [options] [<goal>]
 
-        Execute GUI actions using TypeSafe Jev Decision Engine and 2-Tier Autonomous Loop.
+        Execute GUI actions using the System One decision engine and 2-Tier Autonomous Loop.
 
         Options:
           --goal, -g <string>       Natural language objective for autonomous execution
@@ -469,7 +469,7 @@ public enum ActCommand {
 
         let engine = TypeSafeDecisionEngine.live(confidenceThreshold: options.confidence)
         do {
-            print("Evaluating goal with TypeSafe Jev Decision Engine...")
+            print("Evaluating goal with the System One decision engine...")
             let decision = try await engine.decideNextAction(goal: options.goal, candidates: candidates)
             print("Decision: action=\(decision.action.rawValue), target=\(decision.targetElementId ?? "none"), confidence=\(decision.confidence), center=\(String(describing: decision.targetCenter))")
 
