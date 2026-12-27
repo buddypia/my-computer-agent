@@ -33,7 +33,7 @@ equivalent in a browser or an Electron shell.
 
 | | |
 |---|---|
-| **Does it for you** | Press ⌃⌥V and say it: "reply that three o'clock is fine", "move this to Friday", "what does this error mean?" — or ⌥Space, and type it. It works in any app, usually starts within two seconds of your last word, and can be corrected or stopped at any moment. It asks before it sends, deletes, installs, allows or runs something. See [Talk to It](#talk-to-it). |
+| **Does it for you** | Press ⌃⌥V and say it: "reply that three o'clock is fine", "move this to Friday", "what does this error mean?" — or ⌥Space, and type it. It works in any app, usually makes its first move two to three seconds after your last word, and can be corrected or stopped at any moment. It asks before it sends, deletes, installs, allows or runs something. See [Talk to It](#talk-to-it). |
 | **Helps in meetings** | Press ⌃⌥M. It hears you through the microphone and the others through what your Mac plays, suggests what to answer when you are asked something, looks up technical terms, and leaves you with decisions and to-dos. No bot joins the call. See [Meeting assistant](#meeting-assistant). |
 | **Sees** | Reads the focused window's accessibility tree on OS events (focus change, window title change, typing pause). Falls back to on-device Vision OCR for canvas-drawn apps. Never polls at a frame rate. |
 | **Acts for other tools** | Autonomous native GUI control (clicks, typing, key combinations, AppleScript execution) using CoreGraphics event synthesis coupled with accessibility inspection (`AXUIElement`). Ultra-low latency UI grounding powered by TypeSafe AI (Jev System One model, <200ms) with seamless offline/unkeyed semantic local fallback. Safe execution available from the built-in Copilot, CLI (`mca act`), and external MCP clients. |
@@ -501,10 +501,14 @@ screen ─ ScreenObserver ─ picture ───┘        │
   the next picture back once the screen has stopped changing. Only the latest
   picture is kept; on our test tasks that was both faster and more reliable than
   sending more of them.
-- **One connection.** The Responses API over a WebSocket decides on a step in
-  about 0.7 s (median, `gpt-6-luna`), against 4.6 s with a new HTTPS request each
-  time. The first turn is sent ahead while you are still talking. When a step
-  gets nowhere twice, a stronger model (`gpt-6.1-terra`) takes over.
+- **One connection.** The Responses API stays open over a WebSocket, and the first
+  turn is sent ahead while you are still talking. `gpt-6.1-terra` decides on a step
+  in about 1.5 s; acting and waiting for the screen to settle take up to another
+  second. The smaller `gpt-6-luna` was twice as fast and misread about one task in eight,
+  so it only writes the short texts of the meeting assistant.
+- **Facts, not only pictures.** After every input the model is told what the field
+  it used now contains, or whether the switch is on. It is also told when it goes
+  round in circles or is about to send the same thing twice.
 - **Two opinions on danger.** The model states the effect of every input, and
   `OperatorActionFacts` judges the same input from the button under the pointer,
   the key and the app. The worse of the two decides whether to ask.
@@ -589,7 +593,7 @@ MyComputerAgent is built on a strict **Zero-Trust, Local-First** security and pr
 - **In-Flight PII & Token Redaction**: In-flight UI text is automatically scrubbed with regex sanitizers to mask API keys, bearer tokens, and credit card numbers before any data reaches AI models.
 - **Self-Inspection Guard**: The agent refuses to inspect its own PID or windows (`sharingType = .none`), preventing UI recursion or hallucination loops.
 - **Microphone Off at Launch**: The microphone is never open at startup. It opens while you talk to the app or it listens to a meeting, and closes when that ends.
-- **What Talk to It sends out**: Pictures of the display you are using (from the moment the pill opens), the front app and window, what the pointer is on, the selected text and your words as text, to OpenAI or the provider you configured. OpenAI is asked not to store them (`store: false`). Speech is recognised on this Mac.
+- **What Talk to It sends out**: Pictures of the display you are using (from the moment the pill opens), the front app and window, what the pointer is on, the selected text, the end of what is in a field it has just used and your words as text, to OpenAI or the provider you configured. OpenAI is asked not to store them (`store: false`). Speech is recognised on this Mac.
 - **What the meeting assistant sends out**: The transcript as text, what you wrote about yourself, and one picture of the screen when the talk is about something on it. No audio. Nothing is written to disk.
 - **What dictation and continuous listening send out**: With the Gemini engine, which is the default when a Gemini key is stored, the audio goes to Google. With the macOS engine it stays on this Mac.
 - **What GUI decisions send out**: With a TypeSafe key stored and no local EmbeddingGemma model configured, GUI decisions use TypeSafe Jev. Cloudflare Workers AI (Clef) is opt-in through `MCA_SYSTEM_ONE=clef` (or `clef-flash`): it sends the request text, the front app's name and the on-screen candidates (labels and coordinates) to Cloudflare, and adds a screenshot of the selected window or the display, scaled to 768 px, when text alone is not enough. With neither, decisions stay on this Mac.

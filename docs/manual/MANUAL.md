@@ -155,9 +155,9 @@ With **Run operations without asking (auto mode)** turned on (Settings ▸ Gener
 - Look at or click in password managers, private browsing windows and anything else on your exclusion list.
 - Start anything while a meeting is being listened to because of what somebody says there. During a meeting you write your requests.
 
-**What is sent, and when.** Each look is a picture of the display the pointer is on, without excluded windows and without this app's own. With it go the name of the app and window in front, what the pointer is on, the text you have selected (secrets masked) and your words as text. When you ask about the meeting you are in or have just left, its notes and transcript go along. They go to OpenAI, or, without an OpenAI key, to the provider whose key you added. The first picture is sent when the pill opens and a new one when you begin to speak, so that it is ready when you finish. Your voice is turned into text on this Mac.
+**What is sent, and when.** Each look is a picture of the display the pointer is on, without excluded windows and without this app's own. With it go the name of the app and window in front, what the pointer is on, the text you have selected (secrets masked) and your words as text. After an input, the end of what the field now contains (secrets masked), or whether the switch is on, goes back as well. When you ask about the meeting you are in or have just left, its notes and transcript go along. They go to OpenAI, or, without an OpenAI key, to the provider whose key you added. The first picture is sent when the pill opens and a new one when you begin to speak, so that it is ready when you finish. Your voice is turned into text on this Mac.
 
-**What it costs.** You pay your provider for what you use. A step sends one picture and gets a line back. The small default model does nearly all of them; a bigger one takes over when it gets stuck.
+**What it costs.** You pay your provider for what you use. A step sends one picture and gets a line back. In our tests a task of five or six steps cost about one and a half US cents with the default model.
 
 ---
 
@@ -517,7 +517,7 @@ Other keys: `Esc` twice within a second stops Talk to It, or puts the pill away;
 |---|---|
 | Captured window text, OCR, history, search index | Stays in the local database on your Mac. |
 | On-device "worth interrupting?" gate | Apple's on-device model. Only items that pass it reach a cloud model. Without Apple Intelligence the gate falls back to a cloud model. |
-| Talk to It: pictures of the display you are using (from the moment the pill opens), the app and window in front, what the pointer is on, the selected text, your words as text | Sent to OpenAI, or to Gemini or Anthropic without an OpenAI key. OpenAI is asked not to store them. |
+| Talk to It: pictures of the display you are using (from the moment the pill opens), the app and window in front, what the pointer is on, the selected text, the end of what is in a field it has just used, your words as text | Sent to OpenAI, or to Gemini or Anthropic without an OpenAI key. OpenAI is asked not to store them. |
 | Talk to It and meetings: your voice, the others' voices | Turned into text on this Mac. Never stored or sent. |
 | Meetings: the transcript, what you wrote about yourself, one picture of the screen when the talk is about it | Sent to the same provider. On this Mac they are in memory only, except for what you wrote about yourself, which is kept with the preferences. |
 | Things looked up on the web | The question goes to the provider's web search. |
