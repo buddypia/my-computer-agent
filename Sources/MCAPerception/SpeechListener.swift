@@ -157,7 +157,8 @@ public actor SpeechListener {
         residue.removeFirst(offset)
         continuation.yield(.level(level))
         await transcriber.append(samples: sound, sampleRate: sampleRate)
-        if isTalking, fellSilent || ContinuousClock.now - lastWords > Self.wordless { settle() }
+        // Also where the sound had been given up on: its last words would wait for the next sound.
+        if fellSilent || (isTalking && ContinuousClock.now - lastWords > Self.wordless) { settle() }
     }
 
     private func begin() {

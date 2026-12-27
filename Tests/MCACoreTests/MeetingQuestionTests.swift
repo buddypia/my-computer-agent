@@ -26,7 +26,7 @@ struct MeetingQuestionTests {
                      "오늘은 여기까지 하겠습니다. 수고하셨습니다."] {
             #expect(MeetingQuestion.isSmallTalk(text), "\(text)")
         }
-        for text in ["大丈夫ですか", "はい、金曜に出します", "High availability", "そうですね、予算が課題です", "以上ですが、質問はありますか", "Tomorrow works", "오늘은 언제까지 가능하세요"] {
+        for text in ["大丈夫ですか", "はい、金曜に出します", "High availability", "そうですね、予算が課題です", "以上ですが、質問はありますか", "Tomorrow?", "OK, next week?", "今日は?", "오늘은 언제까지 가능하세요"] {
             #expect(!MeetingQuestion.isSmallTalk(text), "\(text)")
         }
     }

@@ -18,6 +18,7 @@ private actor FakeTranscriber: Transcribing {
     func start() async throws {}
     func append(samples: [Float], sampleRate: Double) async { sound += samples }
     func understand(_ chunk: TranscriptChunk) { continuation.yield(chunk) }
+    func settleLater(_ chunk: TranscriptChunk) { chunks.append(chunk) }
     func flush() async {
         chunks.forEach { continuation.yield($0) }
         chunks = []
@@ -117,18 +118,43 @@ struct SpeechListenerTests {
         #expect(said.joined() == "明日の予定は")
     }
 
-    @Test("Where it never gets quiet, speech is over when no more words come, and begins again with the next ones")
-    func music() async throws {
-        let ring = AudioRingBuffer(capacity: Int(Self.rate) * 4)
-        let transcriber = FakeTranscriber([TranscriptChunk(text: "こんにちは", isFinal: true, start: 0, duration: 0.8)])
-        let listener = SpeechListener(ringBuffer: ring, sampleRate: Self.rate, transcriber: transcriber)
-        // Loud and soft by turns, so that it is not taken for the noise of the room.
-        let music = Task {
+    /// Loud and soft by turns, so that it is not taken for the noise of the room.
+    private func play(to ring: AudioRingBuffer) -> Task<Void, Never> {
+        Task {
             for beat in 0..<200 where !Task.isCancelled {
                 Self.add(0.1, loudness: beat.isMultiple(of: 2) ? 0.3 : 0.03, to: ring)
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
+    }
+
+    @Test("A word at the end of a long noise is settled as soon as it is quiet")
+    func wordAfterNoise() async throws {
+        let ring = AudioRingBuffer(capacity: Int(Self.rate) * 4)
+        let transcriber = FakeTranscriber([])
+        let listener = SpeechListener(ringBuffer: ring, sampleRate: Self.rate, transcriber: transcriber)
+        let noise = play(to: ring)
+        try await listener.start()
+        var events: [SpeechListener.Event] = []
+        for await event in listener.events {
+            if case .level = event { continue }
+            events.append(event)
+            guard events == [.began, .ended] else { continue }
+            await transcriber.settleLater(TranscriptChunk(text: "止めて", isFinal: true, start: 1.8, duration: 0.3))
+            noise.cancel()
+            await noise.value
+            Self.add(1, loudness: 0.0005, to: ring)
+        }
+        await listener.stop()
+        #expect(events == [.began, .ended, .said("止めて"), .ended, .lost])
+    }
+
+    @Test("Where it never gets quiet, speech is over when no more words come, and begins again with the next ones")
+    func music() async throws {
+        let ring = AudioRingBuffer(capacity: Int(Self.rate) * 4)
+        let transcriber = FakeTranscriber([TranscriptChunk(text: "こんにちは", isFinal: true, start: 0, duration: 0.8)])
+        let listener = SpeechListener(ringBuffer: ring, sampleRate: Self.rate, transcriber: transcriber)
+        let music = play(to: ring)
         try await listener.start()
         var events: [SpeechListener.Event] = []
         for await event in listener.events {
