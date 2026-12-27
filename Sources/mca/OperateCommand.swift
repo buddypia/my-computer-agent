@@ -46,7 +46,7 @@ enum OperateCommand {
 
     static func run(_ arguments: [String]) {
         let options = Options(arguments)
-        if options.check { return check() }
+        if options.check { return check(options.instructions) }
         if let recording = options.recording, options.instructions.isEmpty {
             Task {
                 await hear(recording)
@@ -56,7 +56,7 @@ enum OperateCommand {
         }
         guard !options.instructions.isEmpty else {
             print("""
-                usage: mca operate --check
+                usage: mca operate --check [<x>,<y> …]
                        mca operate --hear <recording>
                        mca operate [--yes] [--only <bundle id>] [--trace <folder>] [--key-from-stdin] <instruction> [<instruction> …]
 
@@ -184,11 +184,11 @@ enum OperateCommand {
         return true
     }
 
-    /// The permissions and the key, read without raising a single dialog.
+    /// The permissions and the key, read without raising a single dialog, and what is at some points.
     ///
     /// `Permissions.check()` asks ScreenCaptureKit and the audio tap, and both of
     /// those prompt when the answer is "not decided yet".
-    private static func check() {
+    private static func check(_ points: [String]) {
         let microphone = switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: "granted"
         case .denied: "denied"
@@ -201,6 +201,17 @@ enum OperateCommand {
         print("microphone:       \(microphone)")
         print("openai key:       \(CredentialStore().key(for: "openai-compatible") == nil ? "missing" : "present")")
         print("idle seconds:     \(Int(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .init(rawValue: ~0)!)))")
+        points.forEach(describe)
+    }
+
+    /// What the app at a point on the screen says is there, and how long it took to say so.
+    private static func describe(_ place: String) {
+        let numbers = place.split(separator: ",").compactMap { Double($0) }
+        guard numbers.count == 2 else { return print("\(place): not a point") }
+        let point = CGPoint(x: numbers[0], y: numbers[1]), start = ContinuousClock.now
+        let element = AccessibilityProbe().element(at: point)
+        let time = (ContinuousClock.now - start).formatted(.units(allowed: [.milliseconds], width: .narrow))
+        print("\(place): \(DesktopWindows().window(at: point)?.appName ?? "no window"), \(element?.summary ?? "says nothing"), \(time)")
     }
 }
 
