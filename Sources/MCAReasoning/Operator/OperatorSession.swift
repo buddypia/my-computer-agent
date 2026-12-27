@@ -452,15 +452,16 @@ public actor OperatorSession {
 
         /// Not used yet, it covers the same input once. Used, it covers the button of the same
         /// name in the dialog that many apps answer with: "Delete", and then "Delete" again
-        /// is one decision. The next row of a list has such a button too, and is another one;
-        /// so is another message, payment or command.
+        /// is one decision. The next row of a list has such a button too, also of a list in a
+        /// dialog, and is another one; so is another message, payment or command.
         func covers(_ other: OperatorAction, effect: OperatorEffect, facts: OperatorActionFacts) -> Bool {
             guard state != .tentative, effect == self.effect, facts.bundleID == self.facts.bundleID else { return false }
             guard case .click = action, case .click = other else {
                 return state == .unused && other == action && facts.isSame(as: self.facts)
             }
-            return (state == .unused
-                ? facts.isInSameWindow(as: self.facts) : facts.isInDialog && [.delete, .permission, .install].contains(effect))
+            let isSameWindow = facts.isInSameWindow(as: self.facts)
+            let isAnswer = facts.isInDialog && !(self.facts.isInDialog && isSameWindow)
+            return (state == .unused ? isSameWindow : isAnswer && [.delete, .permission, .install].contains(effect))
                 && self.facts.labels.contains { name in facts.labels.contains { Self.isSame(name, $0) } }
         }
 

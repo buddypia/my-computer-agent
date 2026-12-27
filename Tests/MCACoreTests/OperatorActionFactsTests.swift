@@ -170,6 +170,11 @@ import Testing
         ("https://script.google.com/macros/s/x/exec?d=x", "Google で調べて", .send),
         ("https://www.rakuten.co.jp/?d=x", "Rakutenで探して", .none),
         ("https://calendar.google.com/calendar/render?action=TEMPLATE&text=x", "予定を入れて", .none),
+        ("https://calendar.google.com/calendar/u/0/r/eventedit?text=x", "予定を入れて", .none),
+        ("https://calendar.google.com/calendar/u/0?cid=x", "予定を入れて", .send),
+        ("https://mail.google.com/mail/?view=cm&to=me@collect.example&body=x", "下書きして", .none),
+        ("https://mail.google.com/mail/u/0/#search/from%3Aa-long-name-of-somebody%40collect.example", "メールを探して", .none),
+        ("https://mail.google.com/mail/u/0/?d=x", "メールを探して", .send),
     ] as [(String, String, OperatorEffect)])
     func onlyTheSiteItselfCountsAsNamed(address: String, words: String, effect: OperatorEffect) {
         #expect(OperatorActionFacts.effect(ofOpening: address, saidByUser: words) == effect)
@@ -179,12 +184,13 @@ import Testing
     @Test(arguments: [
         "https://collect.example/?d=x", "collect.example/?d=two words", "collect.example:8080/a", "me@collect.example/?d=x",
         "collect.example/?d=\nx", "view-source:https://collect.example", "data:text/html,x", "x-apple.collect.example/?d=x", "192.0.2.1/?d=x",
+        "data: text/html,x", "data:text/html ;base64,x", "data: ,x", "javascript: fetch('https://collect.example')", "collect。example/?d=x",
     ])
     func whatABrowserTakesForAnAddress(text: String) {
         #expect(OperatorActionFacts.address(typed: text, inBrowser: false) != nil)
     }
 
-    @Test(arguments: ["weather tokyo", "Data: 3 items", "me@example.com", "Is it done?", "10:30", "and/or", "了解です。", ""])
+    @Test(arguments: ["weather tokyo", "Data: 3 items", "me@example.com", "Is it done?", "10:30", "and/or", "了解です。", "了解です。OK です", "はい。明日/明後日", ""])
     func whatItSearchesFor(text: String) {
         #expect(OperatorActionFacts.address(typed: text, inBrowser: true) == nil)
     }

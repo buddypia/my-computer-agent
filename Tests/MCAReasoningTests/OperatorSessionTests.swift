@@ -134,7 +134,8 @@ private final class FakeDesktop: OperatorDesktop, @unchecked Sendable {
     /// The app under the pointer, and its window.
     let app = Box("one")
     let window = Box<String?>(nil)
-    let isInDialog = Box(true)
+    /// Unless it is set, a dialog follows the first input.
+    let isInDialog = Box<Bool?>(nil)
     let situation = Box("")
     /// What the control says of itself: these one after the other, and the last of them for good.
     let states = Box<[ControlState?]>([nil])
@@ -185,7 +186,7 @@ private final class FakeDesktop: OperatorDesktop, @unchecked Sendable {
         }
         return OperatorActionFacts(
             declared: effect.value ?? declared, labels: labels, bundleID: app.value, window: window.value,
-            addresses: addresses, isInDialog: isInDialog.value)
+            addresses: addresses, isInDialog: isInDialog.value ?? !performed.value.isEmpty)
     }
 
     func state(after action: OperatorAction, on view: ScreenView, in space: OperatorCoordinateSpace) async -> ControlState? {
@@ -696,10 +697,10 @@ private func fill(_ text: String = "hello", submit: Bool = false, effect: String
         #expect(rig.desktop.performed.value.count == 2)
     }
 
-    /// The next row of a list has a button of the same name.
-    @Test func aYesDoesNotCoverTheSameButtonOutsideADialog() async {
+    /// The next row of a list has a button of the same name, and a dialog can hold a list.
+    @Test(arguments: [false, true]) func aYesDoesNotCoverTheNextRow(isInDialog: Bool) async {
         let rig = Rig([click(1, effect: "delete"), click(90, effect: "delete")])
-        rig.desktop.isInDialog.value = false
+        rig.desktop.isInDialog.value = isInDialog
         await rig.run()
         #expect(rig.asked.value.count == 2)
     }

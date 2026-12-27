@@ -215,7 +215,8 @@ public struct OperatorActionFacts: Sendable, Equatable {
             && host.count <= 60 && !host.split(separator: ".").contains { $0.count > 24 }
             && parts.path.count <= 60 && !parts.path.split(separator: "/").contains { $0.count > 24 }
             && parts.path.range(of: #"\d{4,}"#, options: .regularExpression) == nil
-        return isPlain || isSearch(host: host, path: parts.path) || isNamed(host, in: words.lowercased()) ? .none : .send
+        return isPlain || isSearch(host: host, path: parts.path) || isOwn(host: host, parts) || isNamed(host, in: words.lowercased())
+            ? .none : .send
     }
 
     /// What `text` opens when Return is pressed behind it in an address bar. Browsers allow spaces
@@ -224,8 +225,14 @@ public struct OperatorActionFacts: Sendable, Equatable {
     /// - Parameter inBrowser: elsewhere, a name with a dot in it and nothing else is a file.
     public static func address(typed text: String, inBrowser: Bool) -> String? {
         let line = text.split(whereSeparator: \.isNewline).joined().trimmingCharacters(in: .whitespaces)
+            // Browsers read these as dots as well. Before anything but a Latin name they end a sentence.
+            .replacingOccurrences(of: "[。．｡](?=[A-Za-z0-9-]+([。．｡.:/?#]|$))", with: ".", options: .regularExpression)
         let host = #"([^\s/?#@:.]+\.)+[^\s/?#@:.]+\.?(:\d+)?"#
-        let forms = ["(https?|\(pageSchemes)):\\S.*", "([^\\s/?#]*@)?\(host)[/?#].*"] + (inBrowser ? [host] : [])
+        let forms = [
+            "(https?|\(pageSchemes)):\\S.*", "(view-source|javascript|blob):.+",
+            // Spaces may surround the type, and "Data: 3 items" has none.
+            #"data:\s*([\w.+-]+/[\w.+-]+\s*)?[;,].*"#, "([^\\s/?#]*@)?\(host)[/?#].*",
+        ] + (inBrowser ? [host] : [])
         let isAddress = line.range(of: "^(\(forms.joined(separator: "|")))$", options: [.regularExpression, .caseInsensitive]) != nil
         return isAddress ? line : nil
     }
@@ -260,7 +267,15 @@ public struct OperatorActionFacts: Sendable, Equatable {
             "google.co.kr/search", "youtube.com/results", "bing.com/search", "duckduckgo.com/", "search.yahoo.co.jp/search", "github.com/search",
             "x.com/search", "search.naver.com/search.naver",
         ].contains("\(site)\(path)") || site.hasSuffix(".wikipedia.org")
-            // They open a draft of the user's own.
-            || ["calendar.google.com", "mail.google.com"].contains(site)
+    }
+
+    /// A draft of the user's own, which nobody else sees before it is saved or sent, or a search of their mail.
+    private static func isOwn(host: String, _ parts: URLComponents) -> Bool {
+        let query = parts.query ?? ""
+        return switch host {
+        case "calendar.google.com": parts.path.hasSuffix("/eventedit") || query.contains("action=TEMPLATE")
+        case "mail.google.com": query.contains("view=cm") || (query.isEmpty && parts.fragment?.hasPrefix("search/") == true)
+        default: false
+        }
     }
 }
