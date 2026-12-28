@@ -134,10 +134,34 @@ test('empty @Test(arguments:) variants are flagged while non-empty nested arrays
     '@Test(arguments: Set<Int>())',
     '@Test(arguments: Set<Set<Int>>())',
     '@Test(arguments: EmptyCollection<Array<Int>>())',
+    '@Test(arguments: EmptyCollection<Int>.init())',
+    '@Test(arguments: EmptyCollection.init())',
+    '@Test(arguments: Swift.EmptyCollection<Int>())',
+    '@Test(arguments: Swift.Array<Int>())',
+    '@Test(arguments: Swift.Set<Int>())',
+    '@Test(arguments: Swift.Dictionary<String, Int>())',
+    '@Test(arguments: Array<Int>.init())',
+    '@Test(arguments: [Int].init())',
+    '@Test(arguments: [String: Int].init())',
+    '@Test(arguments: Array<Int>([]))',
+    '@Test(arguments: Set<Int>([ ]))',
+    '@Test(arguments: Array([]))',
+    '@Test(arguments: Set([]))',
+    '@Test(arguments: AnyCollection<Int>([]))',
+    '@Test(arguments: ContiguousArray<Int>())',
+    '@Test(arguments: ArraySlice<Int>())',
+    '@Test(arguments: Dictionary<String, Int>(dictionaryLiteral:))',
+    '@Test(arguments: [Int](repeating: 0, count: 0))',
+    '@Test(arguments: [(Int, String)]())',
+    '@Test(arguments: [() -> Void]())',
+    '@Test(arguments: ([Int])())',
   ]) {
     const after = `${attr} func a(x: Int) { #expect(x > 0) }`;
     assert.ok(signals(before, after, 'Tests/X/A.swift').includes(SWIFT_BAR_MOVE.EMPTY_ARGUMENTS), attr);
   }
   const nested = '@Test(arguments: [[], [1]]) func a(xs: [Int]) { #expect(xs.count >= 0) }';
   assert.equal(measure(nested).emptyArgs, 0);
+  assert.equal(measure('@Test(arguments: [[1]]()) func a() {}').emptyArgs, 0);
+  assert.equal(measure('@Test(arguments: Array([1, 2])) func a(x: Int) {}').emptyArgs, 0);
+  assert.equal(measure('@Test(arguments: [Int](repeating: 0, count: 3)) func a(x: Int) {}').emptyArgs, 0);
 });

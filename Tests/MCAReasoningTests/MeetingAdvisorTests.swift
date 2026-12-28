@@ -392,6 +392,19 @@ struct MeetingAdvisorTests {
             )
             #expect(try await infReplyAdvisor.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
 
+            let infScreenAdvisor = MeetingAdvisor(
+                model: ScriptedModel([text("fallback")]),
+                profile: profile,
+                language: .japanese,
+                decisionClient: MockDecision { _ in
+                    .init(model: "gemini-decision-2", answers: [
+                        "needs_reply": .init(type: "noul", noul: 0.8),
+                        "refers_to_screen": .init(type: "noul", noul: Float(badProb)),
+                    ])
+                }
+            )
+            #expect(try await infScreenAdvisor.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+
             let infTermModel = ScriptedModel([call("report_term", #"{"term":"冪等性","explanation":"何度しても同じ結果"}"#)])
             let infTermAdvisor = MeetingAdvisor(
                 model: infTermModel,

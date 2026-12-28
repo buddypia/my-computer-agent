@@ -492,7 +492,7 @@ export function readOriginRepoSlug(projectDir) {
     if (!urlMatch) continue;
     const url = urlMatch[1].trim();
     const m =
-      /^(?:https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
+      /^(?:https?:\/\/(?:[^@\s/]+@)?github\.com(?::\d+)?\/|ssh:\/\/(?:[^@\s/]+@)?github\.com(?::\d+)?\/|git@github\.com(?:-[^:\s]+)?:)([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
         url,
       );
     if (m) return m[1].toLowerCase();
@@ -513,22 +513,26 @@ function normalizeRepoSlug(raw) {
 }
 
 /**
- * Quote- and comment-aware shell tokenizer yielding `{ type: 'cmd', tokens }` and
- * `{ type: 'sep', value }` items (handles quotes, escapes, `#` comments, `;`, `&&`, `||`, `|`,
- * `&`, newlines, `(`, `)`, `$(`, and standalone `{` / `}`).
+ * Quote- and comment-aware shell tokenizer yielding `{ type: 'cmd', tokens }` (each token
+ * `{ value, hadSingleQuote }`) and `{ type: 'sep', value }` items. Handles quotes, escapes,
+ * `#` comments, `;`, `&&`, `||`, `|`, `&`, newlines, `(`, `)`, `$(`, backticks (including inside
+ * double quotes), and standalone `{` / `}`.
  */
 function tokenizeShellItems(input) {
   const items = [];
   let tokens = [];
   let cur = '';
   let hasToken = false;
+  let hadSingleQuote = false;
   let quote = null;
+  const btQuoteStack = [];
 
   const flushToken = () => {
     if (hasToken) {
-      tokens.push(cur);
+      tokens.push({ value: cur, hadSingleQuote });
       cur = '';
       hasToken = false;
+      hadSingleQuote = false;
     }
   };
   const flushCmd = () => {
@@ -559,6 +563,12 @@ function tokenizeShellItems(input) {
           continue;
         }
       }
+      if (ch === '`') {
+        btQuoteStack.push('"');
+        quote = null;
+        pushSep('`');
+        continue;
+      }
       if (ch === '"') quote = null;
       else cur += ch;
       continue;
@@ -571,7 +581,13 @@ function tokenizeShellItems(input) {
     }
     if (ch === "'" || ch === '"') {
       hasToken = true;
+      if (ch === "'") hadSingleQuote = true;
       quote = ch;
+      continue;
+    }
+    if (ch === '`') {
+      pushSep('`');
+      if (btQuoteStack.length > 0) quote = btQuoteStack.pop();
       continue;
     }
     if (ch === '#' && !hasToken) {
@@ -654,29 +670,448 @@ function tokenizeShellItems(input) {
   return items;
 }
 
+const CONTROL_FLOW_KEYWORDS = new Set([
+  'if', 'then', 'elif', 'else', 'for', 'while', 'until', 'case', 'do', 'fi', 'done', 'esac',
+]);
+const LEADING_PREFIX_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'time', '!']);
+const STANDALONE_REDIR_RE = /^(?:\d*>>?|\d*<&|\d*>&|&>>?|<|<>)$/;
+const ATTACHED_REDIR_RE = /^(?:\d*[<>]|&>).+/;
+const SHELL_WRAPPER_NAMES = new Set(['sh', 'bash', 'zsh', 'dash']);
+
+function resolveTokenValue(tok, envMap) {
+  if (!tok || typeof tok.value !== 'string') return '';
+  if (tok.hadSingleQuote) return tok.value;
+  return substituteShellVars(tok.value, envMap);
+}
+
 function readRepoFlag(tokens, idx) {
   const tok = tokens[idx];
-  if (tok === '-R' || tok === '--repo') {
-    const val = idx + 1 < tokens.length ? tokens[idx + 1] : '$UNRESOLVED';
-    return { matched: true, value: val, nextIdx: idx + 2 };
+  const val = tok.value;
+  if (val === '-R' || val === '--repo') {
+    const nextTok = idx + 1 < tokens.length ? tokens[idx + 1] : { value: '$UNRESOLVED', hadSingleQuote: false };
+    return { matched: true, token: nextTok, nextIdx: idx + 2 };
   }
-  if (tok.startsWith('--repo=')) {
-    return { matched: true, value: tok.slice('--repo='.length), nextIdx: idx + 1 };
+  if (val.startsWith('--repo=')) {
+    return { matched: true, token: { value: val.slice('--repo='.length), hadSingleQuote: tok.hadSingleQuote }, nextIdx: idx + 1 };
   }
-  if (tok.startsWith('-R=')) {
-    return { matched: true, value: tok.slice('-R='.length), nextIdx: idx + 1 };
+  if (val.startsWith('-R=')) {
+    return { matched: true, token: { value: val.slice('-R='.length), hadSingleQuote: tok.hadSingleQuote }, nextIdx: idx + 1 };
   }
-  if (tok.startsWith('-R') && tok.length > 2) {
-    return { matched: true, value: tok.slice(2), nextIdx: idx + 1 };
+  if (val.startsWith('-R') && val.length > 2) {
+    return { matched: true, token: { value: val.slice(2), hadSingleQuote: tok.hadSingleQuote }, nextIdx: idx + 1 };
   }
   return { matched: false };
 }
 
-function resolveStaticDir(baseDir, rawDir, assignments) {
-  if (!baseDir || typeof rawDir !== 'string' || !rawDir) return null;
-  const substituted = substituteShellVars(rawDir, assignments);
-  if (substituted.includes('$')) return null;
-  return resolve(baseDir, substituted);
+function resolveStaticDir(baseDir, tok, assignments) {
+  if (!tok) return null;
+  const substituted = resolveTokenValue(tok, assignments);
+  if (!substituted || substituted.includes('$')) return null;
+  if (isAbsolute(substituted)) return resolve(substituted);
+  return baseDir ? resolve(baseDir, substituted) : null;
+}
+
+function getProtectedRoots(projectDir) {
+  const roots = new Set();
+  if (projectDir) roots.add(canonicalizePath(projectDir));
+  const commonDir = resolveGitCommonDir(projectDir);
+  if (commonDir) {
+    const canonCommon = canonicalizePath(commonDir);
+    const mainRoot = dirname(canonCommon);
+    if (canonCommon === join(mainRoot, '.git') && existsSync(mainRoot)) {
+      roots.add(canonicalizePath(mainRoot));
+    }
+  }
+  return [...roots];
+}
+
+function isOutsideProtectedRoots(dir, protectedRoots) {
+  if (!dir || protectedRoots.length === 0) return false;
+  const targetDir = canonicalizePath(dir);
+  return protectedRoots.every((root) => targetDir !== root && !targetDir.startsWith(root + sep));
+}
+
+function cmdBaseName(raw) {
+  const slash = raw.lastIndexOf('/');
+  return slash === -1 ? raw : raw.slice(slash + 1);
+}
+
+function detectInCommand(normalized, ctx, depth = 0) {
+  if (depth > 3) return { matched: normalized.slice(0, 200) };
+  const { originSlug, protectedRoots } = ctx;
+  let chainCwd = ctx.initialCwd || null;
+  let prevSep = 'start';
+  let cdInChain = false;
+  const cwdStack = [];
+  const assignments = { ...(ctx.assignments || {}) };
+  let hasGhRepo = Boolean(ctx.hasGhRepo);
+
+  for (const item of tokenizeShellItems(normalized)) {
+    if (item.type === 'sep') {
+      if (item.value === '(') {
+        cwdStack.push(chainCwd);
+      } else if (item.value === ')') {
+        if (cwdStack.length > 0) chainCwd = cwdStack.pop();
+      } else if (item.value === '&' || item.value === '|' || item.value === '||') {
+        // Strict fail-closed: background subshells, pipeline stages, and `||` fallbacks
+        // never inherit an earlier `cd` as proof of running outside protected roots.
+        chainCwd = null;
+        cdInChain = false;
+      } else if (item.value === ';' || item.value === '\n') {
+        if (cdInChain) chainCwd = null;
+        cdInChain = false;
+      }
+      prevSep = item.value;
+      continue;
+    }
+
+    const { tokens } = item;
+    const cmdText = () => tokens.map((t) => t.value).join(' ');
+    let idx = 0;
+    const cmdAssignments = { ...assignments };
+    let cmdGhRepo = false;
+
+    // Strip leading keywords, redirections, and inline NAME=VALUE assignments.
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      const val = tok.value;
+      if (CONTROL_FLOW_KEYWORDS.has(val)) {
+        chainCwd = null;
+        if (LEADING_PREFIX_KEYWORDS.has(val)) {
+          idx += 1;
+          continue;
+        }
+        break;
+      }
+      if (LEADING_PREFIX_KEYWORDS.has(val)) {
+        idx += 1;
+        continue;
+      }
+      if (STANDALONE_REDIR_RE.test(val)) {
+        idx += 2;
+        continue;
+      }
+      if (ATTACHED_REDIR_RE.test(val)) {
+        idx += 1;
+        continue;
+      }
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(val);
+      if (m) {
+        cmdAssignments[m[1]] = resolveTokenValue({ value: m[2], hadSingleQuote: tok.hadSingleQuote }, cmdAssignments);
+        if (m[1] === 'GH_REPO') cmdGhRepo = true;
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+    if (idx >= tokens.length) {
+      Object.assign(assignments, cmdAssignments);
+      if (cmdGhRepo) hasGhRepo = true;
+      continue;
+    }
+
+    const lead = tokens[idx].value;
+    if (lead === 'export') {
+      for (let k = idx + 1; k < tokens.length; k += 1) {
+        const arg = tokens[k];
+        if (arg.value.startsWith('-')) continue;
+        const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(arg.value);
+        if (m) {
+          assignments[m[1]] = resolveTokenValue({ value: m[2], hadSingleQuote: arg.hadSingleQuote }, assignments);
+          if (m[1] === 'GH_REPO') hasGhRepo = true;
+        } else if (arg.value === 'GH_REPO') {
+          hasGhRepo = true;
+        }
+      }
+      continue;
+    }
+    if (lead === 'unset') {
+      for (let k = idx + 1; k < tokens.length; k += 1) {
+        const arg = tokens[k].value;
+        if (arg.startsWith('-')) continue;
+        delete assignments[arg];
+      }
+      continue;
+    }
+    if (lead === 'pushd' || lead === 'popd') {
+      chainCwd = null;
+      cdInChain = true;
+      continue;
+    }
+    if (lead === 'cd') {
+      cdInChain = true;
+      if (prevSep === '||') {
+        chainCwd = null;
+        continue;
+      }
+      idx += 1;
+      while (idx < tokens.length && (tokens[idx].value === '-L' || tokens[idx].value === '-P')) idx += 1;
+      if (idx < tokens.length && tokens[idx].value === '--') idx += 1;
+      const targetTok = tokens[idx];
+      if (!targetTok || targetTok.value === '-') {
+        chainCwd = null;
+      } else {
+        chainCwd = resolveStaticDir(chainCwd, targetTok, cmdAssignments);
+      }
+      continue;
+    }
+
+    let effectiveDir = chainCwd;
+    // Unwrap `command`, `exec`, `nohup`, `env`, `eval`, and `sh/bash/zsh/dash -c`.
+    let unwrapped = true;
+    while (unwrapped && idx < tokens.length) {
+      unwrapped = false;
+      const tokVal = tokens[idx].value;
+      const base = cmdBaseName(tokVal);
+
+      if (STANDALONE_REDIR_RE.test(tokVal)) {
+        idx += 2;
+        unwrapped = true;
+        continue;
+      }
+      if (ATTACHED_REDIR_RE.test(tokVal)) {
+        idx += 1;
+        unwrapped = true;
+        continue;
+      }
+      if (tokVal === 'command') {
+        idx += 1;
+        while (idx < tokens.length && /^-(?:p|v|V|-)$/.test(tokens[idx].value)) {
+          const fl = tokens[idx].value;
+          idx += 1;
+          if (fl === '--') break;
+        }
+        unwrapped = true;
+        continue;
+      }
+      if (tokVal === 'exec') {
+        idx += 1;
+        while (idx < tokens.length && tokens[idx].value.startsWith('-')) {
+          const fl = tokens[idx].value;
+          if (fl === '--') { idx += 1; break; }
+          if (fl === '-a') { idx += 2; continue; }
+          idx += 1;
+        }
+        unwrapped = true;
+        continue;
+      }
+      if (base === 'nohup') {
+        idx += 1;
+        unwrapped = true;
+        continue;
+      }
+      if (base === 'env') {
+        idx += 1;
+        while (idx < tokens.length) {
+          const t = tokens[idx];
+          const v = t.value;
+          if (v === '--') { idx += 1; break; }
+          if (v === '-C' || v === '--chdir') {
+            const dirTok = idx + 1 < tokens.length ? tokens[idx + 1] : null;
+            effectiveDir = resolveStaticDir(effectiveDir, dirTok, cmdAssignments);
+            idx += 2;
+            continue;
+          }
+          if (v.startsWith('--chdir=')) {
+            effectiveDir = resolveStaticDir(effectiveDir, { value: v.slice('--chdir='.length), hadSingleQuote: t.hadSingleQuote }, cmdAssignments);
+            idx += 1;
+            continue;
+          }
+          if (v.startsWith('-C=')) {
+            effectiveDir = resolveStaticDir(effectiveDir, { value: v.slice(3), hadSingleQuote: t.hadSingleQuote }, cmdAssignments);
+            idx += 1;
+            continue;
+          }
+          if (v.startsWith('-C') && v.length > 2) {
+            effectiveDir = resolveStaticDir(effectiveDir, { value: v.slice(2), hadSingleQuote: t.hadSingleQuote }, cmdAssignments);
+            idx += 1;
+            continue;
+          }
+          if (v === '-u' || v === '--unset') {
+            if (idx + 1 < tokens.length) delete cmdAssignments[tokens[idx + 1].value];
+            idx += 2;
+            continue;
+          }
+          if (v.startsWith('--unset=')) {
+            delete cmdAssignments[v.slice('--unset='.length)];
+            idx += 1;
+            continue;
+          }
+          if (v.startsWith('-u') && v.length > 2) {
+            delete cmdAssignments[v.slice(2)];
+            idx += 1;
+            continue;
+          }
+          if (v === '-S' || v === '--split-string' || v.startsWith('--split-string=') || (v.startsWith('-S') && v.length > 2)) {
+            let payload = '';
+            if (v === '-S' || v === '--split-string') {
+              payload = idx + 1 < tokens.length ? tokens[idx + 1].value : '';
+              idx += 2;
+            } else if (v.startsWith('--split-string=')) {
+              payload = v.slice('--split-string='.length);
+              idx += 1;
+            } else {
+              payload = v.slice(2);
+              idx += 1;
+            }
+            const sub = detectInCommand(payload, {
+              ...ctx,
+              initialCwd: effectiveDir,
+              assignments: cmdAssignments,
+              hasGhRepo: hasGhRepo || cmdGhRepo,
+            }, depth + 1);
+            if (sub) return sub;
+            continue;
+          }
+          if (v === '-i' || v === '--ignore-environment') {
+            for (const k of Object.keys(cmdAssignments)) delete cmdAssignments[k];
+            idx += 1;
+            continue;
+          }
+          if (/^-[i0v]+$/.test(v) || v === '--null' || v === '--debug') {
+            idx += 1;
+            continue;
+          }
+          const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(v);
+          if (m) {
+            cmdAssignments[m[1]] = resolveTokenValue({ value: m[2], hadSingleQuote: t.hadSingleQuote }, cmdAssignments);
+            if (m[1] === 'GH_REPO') cmdGhRepo = true;
+            idx += 1;
+            continue;
+          }
+          if (v.startsWith('-')) {
+            idx += 1;
+            continue;
+          }
+          break;
+        }
+        unwrapped = true;
+        continue;
+      }
+      if (tokVal === 'eval') {
+        const script = tokens.slice(idx + 1).map((t) => t.value).join(' ');
+        const sub = detectInCommand(script, {
+          ...ctx,
+          initialCwd: effectiveDir,
+          assignments: cmdAssignments,
+          hasGhRepo: hasGhRepo || cmdGhRepo,
+        }, depth + 1);
+        if (sub) return sub;
+        idx = tokens.length;
+        break;
+      }
+      if (SHELL_WRAPPER_NAMES.has(base)) {
+        let j = idx + 1;
+        let sawDashC = false;
+        while (j < tokens.length && tokens[j].value.startsWith('-')) {
+          const fl = tokens[j].value;
+          j += 1;
+          if (fl === '--') break;
+          if (fl === '-c' || /^-[a-zA-Z]*c[a-zA-Z]*$/.test(fl)) {
+            sawDashC = true;
+            break;
+          }
+        }
+        if (sawDashC && j < tokens.length) {
+          const sub = detectInCommand(tokens[j].value, {
+            ...ctx,
+            initialCwd: effectiveDir,
+            assignments: cmdAssignments,
+            hasGhRepo: hasGhRepo || cmdGhRepo,
+          }, depth + 1);
+          if (sub) return sub;
+        }
+        idx = tokens.length;
+        break;
+      }
+    }
+
+    if (idx >= tokens.length) continue;
+    if (cmdBaseName(tokens[idx].value) !== 'gh') continue;
+    idx += 1;
+
+    let repoTok = null;
+    let isHelp = false;
+    let foundPr = false;
+    while (idx < tokens.length) {
+      const val = tokens[idx].value;
+      const rf = readRepoFlag(tokens, idx);
+      if (rf.matched) {
+        repoTok = rf.token;
+        idx = rf.nextIdx;
+        continue;
+      }
+      if (val === '--hostname') { idx += 2; continue; }
+      if (val.startsWith('--hostname=')) { idx += 1; continue; }
+      if (val === '--help' || val === '-h') { isHelp = true; idx += 1; continue; }
+      if (val === 'pr') { foundPr = true; idx += 1; break; }
+      if (val.startsWith('-')) { idx += 1; continue; }
+      break;
+    }
+    if (!foundPr) continue;
+
+    let foundMerge = false;
+    while (idx < tokens.length) {
+      const val = tokens[idx].value;
+      const rf = readRepoFlag(tokens, idx);
+      if (rf.matched) {
+        repoTok = rf.token;
+        idx = rf.nextIdx;
+        continue;
+      }
+      if (val === '--hostname') { idx += 2; continue; }
+      if (val.startsWith('--hostname=')) { idx += 1; continue; }
+      if (val === '--help' || val === '-h') { isHelp = true; idx += 1; continue; }
+      if (val === 'merge') { foundMerge = true; idx += 1; break; }
+      if (val.startsWith('-')) { idx += 1; continue; }
+      break;
+    }
+    if (!foundMerge) continue;
+
+    for (let j = idx; j < tokens.length; j += 1) {
+      const val = tokens[j].value;
+      if (val === '--') break;
+      const rf = readRepoFlag(tokens, j);
+      if (rf.matched) {
+        repoTok = rf.token;
+        j = rf.nextIdx - 1;
+        continue;
+      }
+      if (GH_MERGE_VALUE_FLAGS.has(val)) {
+        j += 1;
+        continue;
+      }
+      if (val === '--help' || val === '-h') {
+        isHelp = true;
+      }
+    }
+    if (isHelp) continue;
+
+    // Precedence 1: `-R` / `--repo` overrides both `GH_REPO` and cwd.
+    if (repoTok !== null) {
+      const resolvedRepoText = resolveTokenValue(repoTok, cmdAssignments);
+      if (originSlug && !resolvedRepoText.includes('$')) {
+        const slug = normalizeRepoSlug(resolvedRepoText);
+        if (slug && slug !== originSlug) {
+          continue;
+        }
+      }
+      return { matched: cmdText() };
+    }
+
+    // Precedence 2: `GH_REPO` overrides cwd — never trust it as a bypass.
+    if (hasGhRepo || cmdGhRepo || Object.prototype.hasOwnProperty.call(cmdAssignments, 'GH_REPO')) {
+      return { matched: cmdText() };
+    }
+
+    // Precedence 3: allow only when `effectiveDir` is provably outside every protected root.
+    if (isOutsideProtectedRoots(effectiveDir, protectedRoots)) {
+      continue;
+    }
+
+    return { matched: cmdText() };
+  }
+  return null;
 }
 
 /**
@@ -688,192 +1123,15 @@ export function detectDirectGhPrMerge(command, data = {}) {
   const normalized = joinLineContinuations(stripHeredocBodies(command));
   const projectDir = resolveProjectDir(data);
   const originSlug = readOriginRepoSlug(projectDir);
-  const rootDir = projectDir ? canonicalizePath(projectDir) : null;
-  const initialCwd = withCommandCwd(data)?.cwd || projectDir || '';
-
-  let chainCwd = initialCwd || null;
-  let prevCwdBeforeCd = chainCwd;
-  const cwdStack = [];
-  const assignments = {};
-
-  for (const item of tokenizeShellItems(normalized)) {
-    if (item.type === 'sep') {
-      if (item.value === '(') {
-        cwdStack.push(chainCwd);
-      } else if (item.value === ')') {
-        if (cwdStack.length > 0) chainCwd = cwdStack.pop();
-      } else if (item.value === '||' || item.value === '|') {
-        // Restore cwd from before a preceding `cd` on `||` or pipeline boundaries (fail-closed).
-        chainCwd = prevCwdBeforeCd;
-      } else if (item.value === ';') {
-        prevCwdBeforeCd = chainCwd;
-      }
-      continue;
-    }
-
-    const { tokens } = item;
-    let idx = 0;
-    const cmdAssignments = { ...assignments };
-    while (idx < tokens.length) {
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(tokens[idx]);
-      if (!m) break;
-      cmdAssignments[m[1]] = substituteShellVars(m[2], cmdAssignments);
-      idx += 1;
-    }
-    if (idx >= tokens.length) {
-      Object.assign(assignments, cmdAssignments);
-      continue;
-    }
-
-    let effectiveDir = chainCwd;
-    if (tokens[idx] === 'cd') {
-      prevCwdBeforeCd = chainCwd;
-      idx += 1;
-      while (idx < tokens.length && (tokens[idx] === '-L' || tokens[idx] === '-P')) idx += 1;
-      if (tokens[idx] === '--') idx += 1;
-      const target = tokens[idx];
-      if (!target || target === '-') {
-        chainCwd = null;
-      } else {
-        chainCwd = resolveStaticDir(chainCwd, target, cmdAssignments);
-      }
-      continue;
-    }
-
-    // Unwrap leading `env` options (chaining `-C` / `--chdir` onto `chainCwd`).
-    while (idx < tokens.length && (tokens[idx] === 'env' || tokens[idx].endsWith('/env'))) {
-      idx += 1;
-      while (idx < tokens.length) {
-        const tok = tokens[idx];
-        if (tok === '--') {
-          idx += 1;
-          break;
-        }
-        if (tok === '-C' || tok === '--chdir') {
-          const val = idx + 1 < tokens.length ? tokens[idx + 1] : '$UNRESOLVED';
-          effectiveDir = resolveStaticDir(effectiveDir, val, cmdAssignments);
-          idx += 2;
-          continue;
-        }
-        if (tok.startsWith('--chdir=')) {
-          effectiveDir = resolveStaticDir(effectiveDir, tok.slice('--chdir='.length), cmdAssignments);
-          idx += 1;
-          continue;
-        }
-        if (tok.startsWith('-C') && tok.length > 2) {
-          effectiveDir = resolveStaticDir(effectiveDir, tok.slice(2), cmdAssignments);
-          idx += 1;
-          continue;
-        }
-        if (tok === '-u' || tok === '--unset' || tok === '-S' || tok === '--split-string') {
-          idx += 2;
-          continue;
-        }
-        if (
-          tok.startsWith('--unset=') ||
-          tok.startsWith('--split-string=') ||
-          /^-[i0v]+$/.test(tok) ||
-          tok === '--ignore-environment' ||
-          tok === '--null' ||
-          tok === '--debug'
-        ) {
-          idx += 1;
-          continue;
-        }
-        const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(tok);
-        if (m) {
-          cmdAssignments[m[1]] = substituteShellVars(m[2], cmdAssignments);
-          idx += 1;
-          continue;
-        }
-        break;
-      }
-    }
-
-    if (idx >= tokens.length) continue;
-    const bin = tokens[idx];
-    if (!(bin === 'gh' || bin.endsWith('/gh'))) continue;
-    idx += 1;
-
-    let repoRaw = null;
-    let isHelp = false;
-    let foundPr = false;
-    while (idx < tokens.length) {
-      const tok = tokens[idx];
-      const rf = readRepoFlag(tokens, idx);
-      if (rf.matched) {
-        repoRaw = rf.value;
-        idx = rf.nextIdx;
-        continue;
-      }
-      if (tok === '--hostname') { idx += 2; continue; }
-      if (tok.startsWith('--hostname=')) { idx += 1; continue; }
-      if (tok === '--help' || tok === '-h') { isHelp = true; idx += 1; continue; }
-      if (tok === 'pr') { foundPr = true; idx += 1; break; }
-      if (tok.startsWith('-')) { idx += 1; continue; }
-      break;
-    }
-    if (!foundPr) continue;
-
-    let foundMerge = false;
-    while (idx < tokens.length) {
-      const tok = tokens[idx];
-      const rf = readRepoFlag(tokens, idx);
-      if (rf.matched) {
-        repoRaw = rf.value;
-        idx = rf.nextIdx;
-        continue;
-      }
-      if (tok === '--hostname') { idx += 2; continue; }
-      if (tok.startsWith('--hostname=')) { idx += 1; continue; }
-      if (tok === '--help' || tok === '-h') { isHelp = true; idx += 1; continue; }
-      if (tok === 'merge') { foundMerge = true; idx += 1; break; }
-      if (tok.startsWith('-')) { idx += 1; continue; }
-      break;
-    }
-    if (!foundMerge) continue;
-
-    for (let j = idx; j < tokens.length; j += 1) {
-      const tok = tokens[j];
-      if (tok === '--') break;
-      const rf = readRepoFlag(tokens, j);
-      if (rf.matched) {
-        repoRaw = rf.value;
-        j = rf.nextIdx - 1;
-        continue;
-      }
-      if (GH_MERGE_VALUE_FLAGS.has(tok)) {
-        j += 1;
-        continue;
-      }
-      if (tok === '--help' || tok === '-h') {
-        isHelp = true;
-      }
-    }
-    if (isHelp) continue;
-
-    // `-R` / `--repo` overrides cwd (`cd` / `env -C`), so check it first.
-    if (repoRaw !== null) {
-      const resolvedRepoText = substituteShellVars(repoRaw, cmdAssignments);
-      if (originSlug && !resolvedRepoText.includes('$')) {
-        const slug = normalizeRepoSlug(resolvedRepoText);
-        if (slug && slug !== originSlug) {
-          continue;
-        }
-      }
-      return { matched: tokens.join(' ') };
-    }
-
-    if (effectiveDir && rootDir) {
-      const targetDir = canonicalizePath(effectiveDir);
-      if (targetDir !== rootDir && !targetDir.startsWith(rootDir + sep)) {
-        continue;
-      }
-    }
-
-    return { matched: tokens.join(' ') };
-  }
-  return null;
+  const protectedRoots = getProtectedRoots(projectDir);
+  const initialCwd = withCommandCwd(data)?.cwd || projectDir || null;
+  return detectInCommand(normalized, {
+    originSlug,
+    protectedRoots,
+    initialCwd,
+    assignments: {},
+    hasGhRepo: false,
+  });
 }
 
 export function buildDirectGhMergeDenyMessage(matched) {

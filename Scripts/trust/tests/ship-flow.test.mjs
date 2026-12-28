@@ -200,6 +200,32 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       'env -C /tmp/other-repo gh pr merge 91 --repo buddypia/my-computer-agent',
       'cd /tmp/other-repo || gh pr merge 91',
       'cd /tmp/other-repo | gh pr merge 91',
+      'cd /tmp/other-repo & gh pr merge 91',
+      'cd /tmp/other-repo && GH_REPO=buddypia/my-computer-agent gh pr merge 91',
+      'env -C /tmp/other-repo GH_REPO=buddypia/my-computer-agent gh pr merge 91',
+      'export GH_REPO=buddypia/my-computer-agent; cd /tmp/other-repo && gh pr merge 91',
+      'env -uFOO gh pr merge 91',
+      'env -S "gh pr merge 91"',
+      'cd /nonexistent; gh pr merge 91',
+      'false && cd /tmp/other-repo; gh pr merge 91',
+      'true || cd /tmp/other-repo; gh pr merge 91',
+      'true || cd /tmp/other-repo && gh pr merge 91',
+      'if false; then cd /tmp/other-repo; fi; gh pr merge 91',
+      'cd /nonexistent && cd /tmp/other-repo || gh pr merge 91',
+      'command gh pr merge 91',
+      'exec gh pr merge 91',
+      'nohup gh pr merge 91',
+      'time gh pr merge 91',
+      'if true; then gh pr merge 91; fi',
+      'for i in 1; do gh pr merge 91; done',
+      '>/dev/null gh pr merge 91',
+      '2>&1 gh pr merge 91',
+      'echo `gh pr merge 91`',
+      'bash -c "gh pr merge 91"',
+      'eval "gh pr merge 91"',
+      `cd /tmp/other-repo && pushd ${repoDir} && gh pr merge 91`,
+      'R=other/repo; unset R; gh pr merge 91 -R "$R"',
+      "R=other/repo; gh pr merge 91 -R '$R'",
       `{ cd ${repoDir}; } && gh pr merge 91`,
       '(cd /tmp/other-repo && gh pr merge 10) && gh pr merge 91',
       '(gh pr merge 91)',
@@ -221,7 +247,7 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       assert.match(JSON.stringify(out), /ship-worktree/, cmd);
     }
 
-    // Linked worktree (`.git` file + `commondir`) resolves origin slug cleanly.
+    // Linked worktree (`.git` file + `commondir`) resolves origin slug and protects main checkout too.
     const wtDir = join(root, 'linked-wt');
     const wtGitDir = join(gitDir, 'worktrees', 'linked-wt');
     mkdirSync(wtDir, { recursive: true });
@@ -233,6 +259,16 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       isDenied(await runGuard('cd /tmp/other-repo && gh pr merge 91 -R buddypia/my-computer-agent', wtDir)),
       true,
       'linked worktree must still block -R matching origin',
+    );
+    assert.equal(
+      isDenied(await runGuard(`cd ${repoDir} && gh pr merge 91`, wtDir)),
+      true,
+      'linked worktree must still protect main checkout via cd',
+    );
+    assert.equal(
+      isDenied(await runGuard(`env -C ${repoDir} gh pr merge 91`, wtDir)),
+      true,
+      'linked worktree must still protect main checkout via env -C',
     );
     assert.equal(
       isDenied(await runGuard('gh pr merge 10 -R other/repo', wtDir)),
@@ -262,8 +298,10 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       'echo "gh pr merge 91"',
       'cat <<EOF\ngh pr merge 91\nEOF',
       'env -C /tmp/other-repo gh pr merge 10',
+      'env -C=/tmp/other-repo gh pr merge 10',
       'REPO=/tmp/other-repo && env -C "$REPO" gh pr merge 10',
       'cd /tmp/other-repo && gh pr merge 10',
+      'cd /tmp/other-repo && GH_REPO=buddypia/my-computer-agent gh pr merge 10 -R other/repo',
       'gh pr merge 10 -R other/repo',
       'gh -R other/repo pr merge 10',
       'gh pr --repo https://github.com/other/repo.git merge 10 --squash',
