@@ -246,7 +246,7 @@ final class Meeting {
                     notes: notes,
                     picture: picture,
                     now: Date(),
-                    skipDecisionGate: gate != nil))
+                    skipDecisionGate: true))
         }
     }
 

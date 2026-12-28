@@ -114,9 +114,16 @@ public actor MeetingAdvisor {
                 ),
             ]
         )
-        guard let response = try? await decisionClient.evaluate(request: request) else { return nil }
-        let needsReply = response.answers["needs_reply"]?.noul ?? 0
-        let refers = response.answers["refers_to_screen"]?.noul ?? 0
+        let response: TypeSafeClient.EvaluationResponse
+        do {
+            response = try await decisionClient.evaluate(request: request)
+        } catch {
+            return nil
+        }
+        guard let needsReply = response.answers["needs_reply"]?.noul,
+              let refers = response.answers["refers_to_screen"]?.noul else {
+            return nil
+        }
         return ReplyGate(shouldReply: needsReply >= 0.45, refersToScreen: refers >= 0.55)
     }
 
@@ -155,11 +162,13 @@ public actor MeetingAdvisor {
         return AsyncThrowingStream { continuation in
             let work = Task {
                 do {
-                    if case .replyIfNeeded = request, !skipDecisionGate, self.decisionClient != nil,
-                       let gate = await self.evaluateReplyNeed(transcript: transcript, notes: notes, now: now),
-                       !gate.shouldReply {
-                        continuation.finish()
-                        return
+                    if case .replyIfNeeded = request, !skipDecisionGate, self.decisionClient != nil {
+                        let gate = await self.evaluateReplyNeed(transcript: transcript, notes: notes, now: now)
+                        try Task.checkCancellation()
+                        if let gate, !gate.shouldReply {
+                            continuation.finish()
+                            return
+                        }
                     }
                     _ = try await stream(response) { continuation.yield($0) }
                     continuation.finish()
@@ -190,9 +199,15 @@ public actor MeetingAdvisor {
                     ),
                 ]
             )
-            if let gateResponse = try? await decisionClient.evaluate(request: gateRequest),
-               (gateResponse.answers["has_unfamiliar_term"]?.noul ?? 0) < 0.55 {
-                return nil
+            do {
+                let gateResponse = try await decisionClient.evaluate(request: gateRequest)
+                if let prob = gateResponse.answers["has_unfamiliar_term"]?.noul, prob < 0.55 {
+                    return nil
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
             }
         }
         let material = [

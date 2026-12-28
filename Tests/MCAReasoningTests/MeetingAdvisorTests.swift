@@ -239,6 +239,18 @@ struct MeetingAdvisorTests {
         )
         #expect(await failing.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
 
+        let missingAnswer = MeetingAdvisor(
+            model: ScriptedModel([text("fallback")]),
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "refers_to_screen": .init(type: "noul", noul: 0.80),
+                ])
+            }
+        )
+        #expect(await missingAnswer.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+
         // 2. advise(.replyIfNeeded) suppresses OperatorModel when gate says false.
         let suppressedModel = ScriptedModel([text("should not run")])
         let suppressedAdvisor = MeetingAdvisor(
@@ -316,5 +328,16 @@ struct MeetingAdvisorTests {
         #expect(try await termFallbackAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now)
             == MeetingTerm(term: "冪等性", explanation: "何度しても同じ結果"))
         #expect(termFallbackModel.requests.count == 1)
+
+        let termMissingModel = ScriptedModel([call("report_term", #"{"term":"冪等性","explanation":"何度しても同じ結果"}"#)])
+        let termMissingAdvisor = MeetingAdvisor(
+            model: termMissingModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in .init(model: "gemini-decision-2", answers: [:]) }
+        )
+        #expect(try await termMissingAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now)
+            == MeetingTerm(term: "冪等性", explanation: "何度しても同じ結果"))
+        #expect(termMissingModel.requests.count == 1)
     }
 }

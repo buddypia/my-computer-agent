@@ -500,6 +500,12 @@ struct BrowserInferenceDecisionCascadeTests {
             ("Drag Email to Password", MockDecision { _ in answer(element: "0-10", method: "dragAndDrop") }),
             ("Fill Email", MockDecision { _ in answer(element: "0-10", method: "fill") }),
             ("Click Sign in", MockDecision { _ in throw LanguageModelError.transport("down") }),
+            ("Click Checkout", MockDecision { _ in answer(element: "none", elementConf: 0.92, method: "none", methodConf: 0.50) }),
+            ("Click Checkout", MockDecision { _ in answer(element: "0-12", elementConf: 0.95, method: "none", methodConf: 0.40) }),
+            ("Click Sign in", MockDecision { _ in .init(model: "gemini-decision-2", answers: [
+                "element_id": .init(type: "choice", choice: "0-12"),
+                "method": .init(type: "choice", choice: "click", confidence: 0.95),
+            ]) }),
         ]
         for testCase in cases {
             let llmCalls = CallRecorder()
@@ -511,5 +517,118 @@ struct BrowserInferenceDecisionCascadeTests {
             #expect(decision.action?.elementID == "0-12", "instruction: \(testCase.instruction)")
             #expect(llmCalls.prompts.count == 1, "expected fallback LLM call for: \(testCase.instruction)")
         }
+
+        // Truncated outline forces none to escalate to LLM.
+        let truncatedCalls = CallRecorder()
+        let truncatedOutline = loginOutline + "\n… 40 more lines omitted (use filter or max_depth to narrow)"
+        let truncatedInference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "none", elementConf: 0.99, method: "none", methodConf: 0.99)
+        }) { _, user, _ in
+            truncatedCalls.append(user)
+            return reply
+        }
+        let truncatedDecision = try await truncatedInference.act(instruction: "Click Checkout", outline: truncatedOutline)
+        #expect(truncatedDecision.action?.elementID == "0-12")
+        #expect(truncatedCalls.prompts.count == 1)
+    }
+
+    @Test("guards twoStep, step 2 exclusion, mentionVariables spans, and scroll percent word boundaries")
+    func cascadeEdgeCases() async throws {
+        // Non-dropdown button suppresses high two_step probability.
+        let buttonInference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "0-12", method: "click", twoStep: 0.90)
+        }) { _, _, _ in
+            Issue.record("Unexpected LLM fallback")
+            return #"{"action": null, "twoStep": false}"#
+        }
+        let buttonDecision = try await buttonInference.act(instruction: "Click Sign in", outline: loginOutline)
+        #expect(buttonDecision.action?.elementID == "0-12")
+        #expect(!buttonDecision.twoStep)
+
+        // Step 2 excludes previous.elementID from element_id criteria and selects 0-20.
+        final class RequestBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var last: TypeSafeClient.EvaluationRequest?
+            func set(_ req: TypeSafeClient.EvaluationRequest) { lock.withLock { last = req } }
+            var value: TypeSafeClient.EvaluationRequest? { lock.withLock { last } }
+        }
+        let box = RequestBox()
+        let step2Outline = """
+            [0-13] combobox: Country
+            [0-20] option: Japan
+            """
+        let step2Inference = BrowserInference(decisionClient: MockDecision { req in
+            box.set(req)
+            return answer(element: "0-20", method: "click")
+        }) { _, _, _ in
+            Issue.record("Unexpected LLM fallback")
+            return #"{"action": null, "twoStep": false}"#
+        }
+        let previous = BrowserAction(method: .click, elementID: "0-13", description: "combobox: Country", arguments: [])
+        let step2Decision = try await step2Inference.act(
+            instruction: "Select Japan from Country dropdown",
+            outline: step2Outline,
+            secondStepAfter: previous,
+            originalInstruction: "Select Japan from Country dropdown")
+        #expect(step2Decision.action?.elementID == "0-20")
+        let elementCriteria = try #require(box.value?.questions["element_id"]?.criteria)
+        #expect(elementCriteria["0-13"] == nil)
+        #expect(elementCriteria["0-20"] != nil)
+
+        // mentionVariables note does not pollute extractTextSpans with %variableNameHere%.
+        let instructed = BrowserSession.mentionVariables(["password": "secret"], in: "Fill password with %password%")
+        let spans = BrowserInference.extractTextSpans(from: instructed)
+        #expect(spans == ["%password%"])
+        #expect(!spans.contains("%variableNameHere%"))
+
+        // extractScrollPercent avoids substring false positives and accepts word-boundary keywords.
+        #expect(BrowserInference.extractScrollPercent(from: "Click send") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Open desktop settings") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Click stop") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Review on behalf of team") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "View pending items") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to top") == "0%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to the end") == "100%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to bottom") == "100%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll halfway") == "50%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to 0.25") == "25%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to 80%") == "80%")
+        #expect(BrowserInference.extractScrollPercent(from: "一番下までスクロール") == "100%")
+        #expect(BrowserInference.extractScrollPercent(from: "一番上までスクロール") == "0%")
+        #expect(BrowserInference.extractScrollPercent(from: "半分までスクロール") == "50%")
+    }
+
+    @Test("BrowserToolkit.makeSession excludes GeminiDecisionClient when non-Gemini is primary")
+    func makeSessionDecisionClientProviderGate() async {
+        let gemini = GeminiDecisionClient(apiKey: "g")
+        let credentials = CredentialStore(
+            overrides: ["gemini": "g", "openai-compatible": "o"],
+            environment: [:],
+            secrets: SecretStore(namespace: "com.buddypia.mca.tests.never-written"))
+        let settings = BrowserAutomationSettings()
+        let nonGeminiRouter = ModelRouter(
+            policy: RoutingPolicy(
+                routes: [settings.inferenceTask: ModelRef(provider: "openai-compatible", model: "gpt-test")],
+                fallbacks: [settings.inferenceTask: [ModelRef(provider: "gemini", model: "gemini-helium")]]
+            ),
+            credentials: credentials)
+        let nonGeminiSession = BrowserToolkit.makeSession(
+            router: nonGeminiRouter,
+            settings: settings,
+            privacy: AgentConfiguration(),
+            decisionClient: gemini)
+        #expect(await nonGeminiSession.inference?.decisionClient == nil)
+
+        let geminiRouter = ModelRouter(
+            policy: RoutingPolicy(
+                routes: [settings.inferenceTask: ModelRef(provider: "gemini", model: "gemini-helium")]
+            ),
+            credentials: credentials)
+        let geminiSession = BrowserToolkit.makeSession(
+            router: geminiRouter,
+            settings: settings,
+            privacy: AgentConfiguration(),
+            decisionClient: gemini)
+        #expect(await geminiSession.inference?.decisionClient is GeminiDecisionClient)
     }
 }

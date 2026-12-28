@@ -75,5 +75,6 @@ struct OperatorEngineTests {
         #expect(engine(keys: ["gemini"], vision: [
             ModelRef(provider: "gemini", model: "gemini-2.5-flash-lite"),
         ])?.decisionClient is GeminiDecisionClient)
+        #expect(SystemOneBackend.geminiDecisionClient(apiKey: "key", environment: ["MCA_SYSTEM_ONE": "offline"]) == nil)
     }
 }

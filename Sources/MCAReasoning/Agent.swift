@@ -130,19 +130,23 @@ public actor Agent {
         self.decisionClient = decisionClient
     }
 
-    private func activeDecisionClient(
-        for task: AgentTask,
-        requirePrimaryForGemini: Bool
-    ) -> (any TypeSafeEvaluating)? {
+    private func activeDecisionClient(for task: AgentTask) -> (any TypeSafeEvaluating)? {
         guard let decisionClient else { return nil }
         if decisionClient is GeminiDecisionClient {
-            let chain = router.usableChain(for: task)
-            if requirePrimaryForGemini {
-                return chain.first?.provider == "gemini" ? decisionClient : nil
-            }
-            return chain.contains(where: { $0.provider == "gemini" }) ? decisionClient : nil
+            return router.usableChain(for: task).first?.provider == "gemini" ? decisionClient : nil
         }
         return decisionClient
+    }
+
+    /// Why proactive triage cannot run right now, if it cannot.
+    /// A non-Gemini decision client keeps triage running as long as `.classify` has a usable route.
+    public func triageBlockedReason() -> String? {
+        if let decisionClient,
+           !(decisionClient is GeminiDecisionClient),
+           router.blockedReason(for: .classify) == nil {
+            return nil
+        }
+        return router.blockedReason(for: .triage)
     }
 
     static func decisionImageDataURL(for attachment: ImageAttachment) -> String {
@@ -186,7 +190,7 @@ public actor Agent {
             return .ignore
         }
 
-        if let client = activeDecisionClient(for: .triage, requirePrimaryForGemini: false) {
+        if let client = activeDecisionClient(for: .triage) {
             let request = TypeSafeClient.EvaluationRequest(
                 state: .dictionary(["desktop_activity": .string(context)]),
                 questions: [
@@ -209,26 +213,32 @@ public actor Agent {
             )
             do {
                 let response = try await client.evaluate(request: request)
-                lastTriagedNewestID = newestID
-                let prob = Double(response.answers["should_interrupt"]?.noul ?? 0)
-                let category = response.answers["category"]?.choice ?? "none"
-                guard prob >= 0.65, category != "none" else {
-                    return .ignore
+                if let probRaw = response.answers["should_interrupt"]?.noul,
+                   let category = response.answers["category"]?.choice {
+                    lastTriagedNewestID = newestID
+                    let prob = Double(probRaw)
+                    guard prob >= 0.65, category != "none" else {
+                        return .ignore
+                    }
+                    let fingerprint = "\(category):\(context.prefix(240).lowercased())".hashValue
+                    if let firedAt = recentlyAlerted[fingerprint],
+                       Date().timeIntervalSince(firedAt) < 1800 {
+                        return .ignore
+                    }
+                    recentlyAlerted[fingerprint] = Date()
+                    pruneAlertHistory()
+                    return TriageDecision(
+                        shouldInterrupt: true,
+                        headline: "",
+                        category: category,
+                        confidence: prob
+                    )
                 }
-                let fingerprint = "\(category):\(context.prefix(240).lowercased())".hashValue
-                if let firedAt = recentlyAlerted[fingerprint],
-                   Date().timeIntervalSince(firedAt) < 1800 {
-                    return .ignore
-                }
-                recentlyAlerted[fingerprint] = Date()
-                pruneAlertHistory()
-                return TriageDecision(
-                    shouldInterrupt: true,
-                    headline: "",
-                    category: category,
-                    confidence: prob
-                )
+                log.debug("Decision triage missing required answers; falling back to router.")
             } catch {
+                if error is CancellationError || Task.isCancelled {
+                    return .ignore
+                }
                 log.debug("Decision triage unavailable (\(error.localizedDescription, privacy: .public)); falling back to router.")
             }
         }
@@ -324,10 +334,13 @@ public actor Agent {
                     Write the advice card.
                     """
             }
+            let instructions = decision.headline.isEmpty
+                ? Prompts.proactiveWithHeadline + Prompts.languageDirective(language)
+                : Prompts.proactive + Prompts.languageDirective(language)
             let response = try await router.run(
                 task: .classify,
                 transcript: [
-                    .instructions(Prompts.proactive + Prompts.languageDirective(language)),
+                    .instructions(instructions),
                     .prompt(Prompt(text: promptText)),
                 ],
                 temperature: 0.2)
@@ -891,7 +904,7 @@ public actor Agent {
         }
 
         let task: AgentTask = screenshot == nil ? .classify : .vision
-        if let client = activeDecisionClient(for: task, requirePrimaryForGemini: true),
+        if let client = activeDecisionClient(for: task),
            screenshot == nil || client.acceptsImages {
             let images = screenshot.map { [Self.decisionImageDataURL(for: $0)] }
             let request = TypeSafeClient.EvaluationRequest(
@@ -915,12 +928,18 @@ public actor Agent {
             )
             do {
                 let response = try await client.evaluate(request: request)
-                let shouldAdvise = response.answers["should_advise"]?.noul ?? 0
-                let repeats = response.answers["repeats_previous"]?.noul ?? 0
-                if shouldAdvise < 0.55 || repeats >= 0.70 {
-                    return nil
+                if let shouldAdvise = response.answers["should_advise"]?.noul,
+                   let repeats = response.answers["repeats_previous"]?.noul {
+                    if shouldAdvise < 0.55 || repeats >= 0.70 {
+                        return nil
+                    }
+                } else {
+                    log.warning("Decision screen-watch gate missing required answers; falling back to router.")
                 }
             } catch {
+                if error is CancellationError || Task.isCancelled {
+                    throw CancellationError()
+                }
                 log.warning("Decision screen-watch gate failed (\(error.localizedDescription, privacy: .public)); falling back to router.")
             }
         }
@@ -1089,6 +1108,18 @@ enum Prompts {
         - Keep it short enough to read at a glance: a few sentences or a short list.
         - If there is a concrete command or code change, show it in a fenced block.
         - Never repeat the headline back — the user can already see it.
+        - If the context does not actually support useful advice, say so in one line.
+        """
+
+    static let proactiveWithHeadline = """
+        You are a desktop copilot writing a short advice card for a developer.
+
+        Rules:
+        - First line: the headline. Under 60 characters, naming the specific issue.
+        - Remaining lines: lead with the specific fact or fix. No preamble.
+        - Keep it short enough to read at a glance: a few sentences or a short list.
+        - If there is a concrete command or code change, show it in a fenced block.
+        - Never repeat the headline in the body.
         - If the context does not actually support useful advice, say so in one line.
         """
 

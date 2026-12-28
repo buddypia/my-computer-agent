@@ -1700,8 +1700,7 @@ final class Copilot {
                 // paying the five-second cadence to rediscover it. Re-checked
                 // on a slow beat rather than never, so granting the missing
                 // thing recovers the watch without a relaunch.
-                if self.decisionEngine.client is SystemOneBackend.Offline,
-                   let reason = self.router.blockedReason(for: .triage) {
+                if let reason = await self.agent.triageBlockedReason() {
                     await self.health.set(.reasoning, .degraded(
                         reason: "proactive watch paused — \(reason)"))
                     try? await Task.sleep(for: .seconds(60))
@@ -2185,6 +2184,7 @@ final class Copilot {
                 "Could not save the embedding gemma model setting: \(String(describing: error), privacy: .public)")
         }
         decisionEngine = TypeSafeDecisionEngine.live(model: sanitized)
+        startReasoning()
 
         modelSwitchTask?.cancel()
         let embedder = EmbeddingGemmaTextEmbedding(model: sanitized)

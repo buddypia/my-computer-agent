@@ -18,7 +18,7 @@ public actor BrowserSession {
     private let candidates: [any BrowserDriving]
     private var active: (any BrowserDriving)?
     private var activeScopeID: UInt32?
-    private let inference: BrowserInference?
+    let inference: BrowserInference?
     /// The accessibility fallback drives the user's own browser with global
     /// key events, so what it types or presses is approved like any other
     /// keystroke (see ``KeystrokeApproval``). The DevTools driver types into

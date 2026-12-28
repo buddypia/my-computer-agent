@@ -17,7 +17,7 @@ public struct BrowserInference: Sendable {
 
     private let log = Logger(subsystem: "com.buddypia.mca", category: "BrowserInference")
     private let generate: Generate
-    private let decisionClient: (any TypeSafeEvaluating)?
+    let decisionClient: (any TypeSafeEvaluating)?
     /// Extra instructions from the user's configuration, appended as
     /// "Custom Instructions Provided by the User".
     public var userInstructions: String
@@ -91,7 +91,7 @@ public struct BrowserInference: Sendable {
 
     public func act(instruction: String, outline: String, secondStepAfter previous: BrowserAction? = nil, originalInstruction: String? = nil) async throws -> ActDecision {
         if let decisionClient,
-           let decided = await decideActWithSystemOne(
+           let decided = try await decideActWithSystemOne(
                client: decisionClient,
                instruction: instruction,
                outline: outline,
@@ -127,14 +127,23 @@ public struct BrowserInference: Sendable {
         outline: String,
         secondStepAfter previous: BrowserAction?,
         originalInstruction: String?
-    ) async -> ActDecision? {
+    ) async throws -> ActDecision? {
         let elements = Self.parseOutlineElements(outline)
         guard !elements.isEmpty else { return nil }
 
+        let candidateElements: [(id: String, summary: String)]
+        if let previous {
+            let filtered = elements.filter { $0.id != previous.elementID }
+            candidateElements = filtered.isEmpty ? elements : filtered
+        } else {
+            candidateElements = elements
+        }
+
         let effectiveInstruction = originalInstruction ?? instruction
-        let selection = Self.selectDecisionCandidates(from: elements, instruction: effectiveInstruction, limit: 48)
+        let selection = Self.selectDecisionCandidates(from: candidateElements, instruction: effectiveInstruction, limit: 48)
         let candidates = selection.candidates
-        let isComplete = selection.isComplete
+        let outlineTruncated = outline.contains("more lines omitted")
+        let isComplete = selection.isComplete && !outlineTruncated
 
         var elementCriteria: [String: String] = [:]
         for item in candidates {
@@ -181,10 +190,17 @@ public struct BrowserInference: Sendable {
             stateDict["user_instructions"] = .string(trimmedUserInstructions)
         }
 
+        let elementQuestionInstructions: String
+        if let previous {
+            elementQuestionInstructions = "Which newly revealed element (not the previously clicked element \(previous.elementID)) in elements best completes step 2 of the instruction? Choose none if no element matches."
+        } else {
+            elementQuestionInstructions = "Which element in elements best matches the instruction for this step? Choose none if no element matches."
+        }
+
         var questions: [String: TypeSafeClient.QuestionPayload] = [
             "element_id": TypeSafeClient.QuestionPayload(
                 type: "choice",
-                instructions: "Which element in elements best matches the instruction for this step? Choose none if no element matches.",
+                instructions: elementQuestionInstructions,
                 criteria: elementCriteria
             ),
             "method": TypeSafeClient.QuestionPayload(
@@ -237,17 +253,26 @@ public struct BrowserInference: Sendable {
         do {
             response = try await client.evaluate(request: request)
         } catch {
+            if error is CancellationError || Task.isCancelled {
+                throw CancellationError()
+            }
             log.debug("Decision browser act unavailable (\(error.localizedDescription, privacy: .public)); falling back to LLM.")
             return nil
         }
 
-        let elementChoice = response.answers["element_id"]?.choice ?? "none"
-        let elementConf = response.answers["element_id"]?.confidence ?? 0
-        let methodChoice = response.answers["method"]?.choice ?? "none"
-        let methodConf = response.answers["method"]?.confidence ?? 0
+        guard let elementAnswer = response.answers["element_id"],
+              let elementChoice = elementAnswer.choice,
+              let elementConf = elementAnswer.confidence,
+              let methodAnswer = response.answers["method"],
+              let methodChoice = methodAnswer.choice,
+              let methodConf = methodAnswer.confidence else {
+            return nil
+        }
 
         if elementChoice == "none" || methodChoice == "none" {
-            if isComplete && max(elementConf, methodConf) >= 0.85 {
+            let elementOK = elementChoice != "none" || elementConf >= 0.85
+            let methodOK = methodChoice != "none" || methodConf >= 0.85
+            if isComplete && elementOK && methodOK {
                 return ActDecision(action: nil, twoStep: false)
             }
             return nil
@@ -308,8 +333,9 @@ public struct BrowserInference: Sendable {
         }
 
         let twoStep = (previous == nil)
-            && ((response.answers["two_step"]?.noul ?? 0) >= 0.65)
             && (resolvedMethod == .click)
+            && Self.isDropdownCandidate(instruction: effectiveInstruction, elementSummary: selectedElement.summary)
+            && ((response.answers["two_step"]?.noul ?? 0) >= 0.65)
         return ActDecision(
             action: BrowserAction(
                 method: resolvedMethod,
@@ -380,19 +406,54 @@ public struct BrowserInference: Sendable {
         return (Array((tokenMatches + interactive + rest).prefix(limit)), false)
     }
 
+    static func isDropdownCandidate(instruction: String, elementSummary: String) -> Bool {
+        let lowerInstruction = instruction.lowercased()
+        if ["dropdown", "drop-down", "ドロップダウン", "드롭다운"].contains(where: { lowerInstruction.contains($0) }) {
+            return true
+        }
+        let lowerSummary = elementSummary.lowercased()
+        let dropdownRolePrefixes = [
+            "combobox:", "combobox ", "listbox:", "listbox ", "menu:", "menu ",
+            "menubutton:", "menubutton ", "popupbutton:", "popupbutton ", "select:", "select ",
+        ]
+        if dropdownRolePrefixes.contains(where: { lowerSummary.hasPrefix($0) }) {
+            return true
+        }
+        return lowerSummary.contains("dropdown") || lowerSummary.contains("haspopup")
+    }
+
+    private static let mentionVariablesMarker = "\nThe user has provided the following variables to be used in the action: "
+
     static func extractTextSpans(from instruction: String) -> [String] {
         var result: [String] = []
         var seen = Set<String>()
+        let body: String
+        let variableList: String?
+        if let markerRange = instruction.range(of: mentionVariablesMarker) {
+            body = String(instruction[..<markerRange.lowerBound])
+            let remainder = instruction[markerRange.upperBound...]
+            if let end = remainder.firstIndex(where: { $0 == "." || $0 == "\n" }) {
+                variableList = String(remainder[..<end])
+            } else {
+                variableList = String(remainder)
+            }
+        } else {
+            body = instruction
+            variableList = nil
+        }
+
         if let regex = try? NSRegularExpression(pattern: #"%[A-Za-z0-9_]+%"#) {
-            let range = NSRange(instruction.startIndex..., in: instruction)
-            for match in regex.matches(in: instruction, range: range) {
-                if let tokenRange = Range(match.range, in: instruction) {
-                    let token = String(instruction[tokenRange])
-                    if seen.insert(token).inserted { result.append(token) }
+            for source in [body, variableList].compactMap({ $0 }) {
+                let range = NSRange(source.startIndex..., in: source)
+                for match in regex.matches(in: source, range: range) {
+                    if let tokenRange = Range(match.range, in: source) {
+                        let token = String(source[tokenRange])
+                        if seen.insert(token).inserted { result.append(token) }
+                    }
                 }
             }
         }
-        for span in TypeSafeDecisionEngine.extractCandidateTextSpans(from: instruction) {
+        for span in TypeSafeDecisionEngine.extractCandidateTextSpans(from: body) {
             if seen.insert(span).inserted { result.append(span) }
         }
         return result
@@ -412,13 +473,13 @@ public struct BrowserInference: Sendable {
             return "\(Int((value * 100).rounded()))%"
         }
         let lower = instruction.lowercased()
-        if lower.contains("halfway") || lower.contains("half") || instruction.contains("半分") {
+        if lower.range(of: #"\b(halfway|half)\b"#, options: .regularExpression) != nil || instruction.contains("半分") {
             return "50%"
         }
-        if lower.contains("bottom") || lower.contains("end") || instruction.contains("一番下") {
+        if lower.range(of: #"\b(bottom|end)\b"#, options: .regularExpression) != nil || instruction.contains("一番下") {
             return "100%"
         }
-        if lower.contains("top") || instruction.contains("一番上") {
+        if lower.range(of: #"\btop\b"#, options: .regularExpression) != nil || instruction.contains("一番上") {
             return "0%"
         }
         return nil

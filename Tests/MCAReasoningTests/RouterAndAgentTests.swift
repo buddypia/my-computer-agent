@@ -1,6 +1,9 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import MCACore
 import MCAMemory
+import MCASensing
 import Testing
 
 @testable import MCAReasoning
@@ -1518,6 +1521,60 @@ struct ProactiveTriageDedupeTests {
             decisionClient: failingClient)
         _ = await fallbackAgent.triage([screen("fallback test", at: 4)])
         #expect(routerCalls.value == 2)
+
+        // Missing required answer falls back to router and does not record lastTriagedNewestID.
+        let incompleteClient = MockDecision { _ in
+            .init(model: "gemini-decision-2", answers: [
+                "should_interrupt": .init(type: "noul", noul: 0.90),
+            ])
+        }
+        let incompleteAgent = Agent(
+            router: router, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: incompleteClient)
+        let incompleteSlice = [screen("incomplete test", at: 5)]
+        _ = await incompleteAgent.triage(incompleteSlice)
+        #expect(routerCalls.value == 3)
+        // Router returned non-JSON text, so lastTriagedNewestID stayed unset and retrying hits router again.
+        _ = await incompleteAgent.triage(incompleteSlice)
+        #expect(routerCalls.value == 4)
+
+        // Non-Gemini primary on .triage skips GeminiDecisionClient even when Gemini is a fallback.
+        let geminiCalls = StepCounter()
+        let geminiClient = GeminiDecisionClient(apiKey: "g") { _ in
+            _ = geminiCalls.increment()
+            let body = #"{"answers":{"should_interrupt":{"type":"noul","noul":0.95,"confidence":0.95},"category":{"type":"choice","choice":"error","confidence":0.95}}}"#
+            return (Data(body.utf8), HTTPURLResponse(
+                url: URL(string: "https://generativelanguage.googleapis.com/v1beta/decisions")!,
+                statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let nonGeminiPrimaryRouter = ModelRouter(
+            policy: RoutingPolicy(
+                routes: [.triage: ModelRef(provider: "mock", model: "primary")],
+                fallbacks: [.triage: [ModelRef(provider: "gemini", model: "gemini-helium")]]
+            ),
+            credentials: .empty,
+            customResolver: { _ in executor }
+        )
+        let skippedGeminiAgent = Agent(
+            router: nonGeminiPrimaryRouter, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: geminiClient)
+        _ = await skippedGeminiAgent.triage([screen("primary non-gemini", at: 6)])
+        #expect(geminiCalls.value == 0)
+        #expect(routerCalls.value == 5)
+
+        // Gemini primary on .triage uses GeminiDecisionClient.
+        let geminiPrimaryRouter = ModelRouter(
+            policy: RoutingPolicy(routes: [.triage: ModelRef(provider: "gemini", model: "gemini-helium")]),
+            credentials: .empty,
+            customResolver: { _ in executor }
+        )
+        let usedGeminiAgent = Agent(
+            router: geminiPrimaryRouter, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: geminiClient)
+        let geminiDecision = await usedGeminiAgent.triage([screen("primary gemini", at: 7)])
+        #expect(geminiDecision.shouldInterrupt)
+        #expect(geminiCalls.value == 1)
+        #expect(routerCalls.value == 5)
     }
 
     @Test("Decision client gates Agent.advise and passes screenshots when supported")
@@ -1554,7 +1611,15 @@ struct ProactiveTriageDedupeTests {
             customResolver: { _ in executor }
         )
 
-        let shot = ImageAttachment(data: Data([0xFF, 0xD8, 0xFF, 0xE0]), mimeType: "image/jpeg")
+        let ctx = try #require(CGContext(
+            data: nil, width: 1000, height: 500, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(red: 0.1, green: 0.3, blue: 0.7, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: 1000, height: 500))
+        let cgImage = try #require(ctx.makeImage())
+        let jpegData = try #require(ImageEncoder.jpeg(cgImage, maximumDimension: 1000, quality: 0.8))
+        let shot = ImageAttachment(data: jpegData, mimeType: "image/jpeg")
 
         // Low should_advise suppresses LLM.
         let silentAgent = Agent(
@@ -1580,7 +1645,7 @@ struct ProactiveTriageDedupeTests {
         #expect(try await repeatAgent.advise(screenshot: shot, context: "code", recentAdvice: ["Syntax error"]) == nil)
         #expect(routerCalls.value == 0)
 
-        // Pass gate calls router and attaches screenshot data URL.
+        // Pass gate calls router and attaches resized (<= 768 px) screenshot data URL.
         let box = RequestBox()
         let passAgent = Agent(
             router: router, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
@@ -1594,7 +1659,26 @@ struct ProactiveTriageDedupeTests {
         let card = try await passAgent.advise(screenshot: shot, context: "code", recentAdvice: [])
         #expect(card?.title == "Syntax error")
         #expect(routerCalls.value == 1)
-        #expect(box.all.first?.images?.first?.hasPrefix("data:image/jpeg;base64,") == true)
+        let dataURL = try #require(box.all.first?.images?.first)
+        #expect(dataURL.hasPrefix("data:image/jpeg;base64,"))
+        let base64 = String(dataURL.dropFirst("data:image/jpeg;base64,".count))
+        let decodedData = try #require(Data(base64Encoded: base64))
+        let imageSource = try #require(CGImageSourceCreateWithData(decodedData as CFData, nil))
+        let resized = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
+        #expect(max(resized.width, resized.height) <= 768)
+        #expect(resized.width == 768)
+        #expect(resized.height == 384)
+
+        // Missing required answer falls back to router instead of suppressing.
+        let missingAdviseAgent = Agent(
+            router: router, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: MockDecision(acceptsImages: true) { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "should_advise": .init(type: "noul", noul: 0.90),
+                ])
+            })
+        #expect(try await missingAdviseAgent.advise(screenshot: shot, context: "code", recentAdvice: [])?.title == "Syntax error")
+        #expect(routerCalls.value == 2)
 
         // Non-image decision client skips gate when screenshot is attached.
         let nonImageBox = RequestBox()
@@ -1609,7 +1693,7 @@ struct ProactiveTriageDedupeTests {
             })
         #expect(try await nonImageAgent.advise(screenshot: shot, context: "code", recentAdvice: [])?.title == "Syntax error")
         #expect(nonImageBox.all.isEmpty)
-        #expect(routerCalls.value == 2)
+        #expect(routerCalls.value == 3)
 
         // Failing decision client falls back to router and propagates router errors.
         let failingRouter = ModelRouter(
