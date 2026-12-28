@@ -68,7 +68,8 @@ enum BrowserCommand {
         // `mca browser` runs the one action the user typed.
         let session = BrowserToolkit.makeSession(
             router: router, settings: configuration.browser, privacy: configuration,
-            keystrokeApprover: AutoApproveToolApprover())
+            keystrokeApprover: AutoApproveToolApprover(),
+            decisionClient: SystemOneBackend.liveDecisionClient(model: configuration.embeddingGemmaModel))
         // `mca browser evaluate "…"` is the user typing the expression
         // themselves, so there is no model to guard against.
         let tools = Dictionary(uniqueKeysWithValues: BrowserToolkit.tools(session: session, approver: AutoApproveToolApprover()).map { ($0.definition.name, $0) })

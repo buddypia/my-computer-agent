@@ -63,4 +63,18 @@ struct OperatorEngineTests {
         #expect(OperatorEngine.forCommand(key: "sk-test")?.model is OpenAIResponsesSocket)
         #expect(OperatorEngine.forCommand(key: "AIzaTest")?.model is GeminiOperatorModel)
     }
+
+    @Test func attachesDecisionClientOnlyForGemini() {
+        #expect(engine(keys: ["gemini"])?.decisionClient is GeminiDecisionClient)
+        #expect(engine(keys: ["openai-compatible"])?.decisionClient == nil)
+        #expect(engine(keys: ["anthropic"])?.decisionClient == nil)
+        #expect(engine(keys: ["gemini", "openai-compatible"], vision: [
+            ModelRef(provider: "openai-compatible", model: "gpt-6-sol"),
+            ModelRef(provider: "gemini", model: "gemini-helium"),
+        ])?.decisionClient == nil)
+        #expect(engine(keys: ["gemini"], vision: [
+            ModelRef(provider: "gemini", model: "gemini-2.5-flash-lite"),
+        ])?.decisionClient is GeminiDecisionClient)
+        #expect(SystemOneBackend.geminiDecisionClient(apiKey: "key", environment: ["MCA_SYSTEM_ONE": "offline"]) == nil)
+    }
 }

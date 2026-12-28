@@ -190,4 +190,154 @@ struct MeetingAdvisorTests {
         }
         #expect(second.contains("part 1"))
     }
+
+    @Test("Decision client gates automatic replies, detects screen references, and skips unfamiliarTerm LLM calls")
+    func decisionClientGates() async throws {
+        struct MockDecision: TypeSafeEvaluating {
+            var handler: @Sendable (TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse
+            func evaluate(request: TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse {
+                try await handler(request)
+            }
+        }
+
+        // 1. evaluateReplyNeed thresholds and error handling.
+        let profile = MeetingProfile()
+        let noReply = MeetingAdvisor(
+            model: ScriptedModel([text("should not run")]),
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "needs_reply": .init(type: "noul", noul: 0.20),
+                    "refers_to_screen": .init(type: "noul", noul: 0.10),
+                ])
+            }
+        )
+        #expect(await noReply.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now)
+            == MeetingAdvisor.ReplyGate(shouldReply: false, refersToScreen: false))
+
+        let screenModel = ScriptedModel([text("確認してお返事します。")])
+        let yesScreen = MeetingAdvisor(
+            model: screenModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "needs_reply": .init(type: "noul", noul: 0.80),
+                    "refers_to_screen": .init(type: "noul", noul: 0.75),
+                ])
+            }
+        )
+        #expect(await yesScreen.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now)
+            == MeetingAdvisor.ReplyGate(shouldReply: true, refersToScreen: true))
+
+        let failing = MeetingAdvisor(
+            model: ScriptedModel([text("fallback")]),
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in throw OperatorFailure.offline("down") }
+        )
+        #expect(await failing.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+
+        let missingAnswer = MeetingAdvisor(
+            model: ScriptedModel([text("fallback")]),
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "refers_to_screen": .init(type: "noul", noul: 0.80),
+                ])
+            }
+        )
+        #expect(await missingAnswer.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+
+        // 2. advise(.replyIfNeeded) suppresses OperatorModel when gate says false.
+        let suppressedModel = ScriptedModel([text("should not run")])
+        let suppressedAdvisor = MeetingAdvisor(
+            model: suppressedModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "needs_reply": .init(type: "noul", noul: 0.10),
+                    "refers_to_screen": .init(type: "noul", noul: 0.05),
+                ])
+            }
+        )
+        let suppressed = try await collect(suppressedAdvisor.advise(
+            .replyIfNeeded, transcript: transcript(), notes: MeetingNotes(), picture: nil, now: now))
+        #expect(suppressed.isEmpty)
+        #expect(suppressedModel.requests.isEmpty)
+
+        // 3. skipDecisionGate bypasses decision client and calls OperatorModel.
+        let bypassedModel = ScriptedModel([text("回答します。")])
+        let bypassedAdvisor = MeetingAdvisor(
+            model: bypassedModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "needs_reply": .init(type: "noul", noul: 0.0),
+                    "refers_to_screen": .init(type: "noul", noul: 0.0),
+                ])
+            }
+        )
+        let bypassed = try await collect(bypassedAdvisor.advise(
+            .replyIfNeeded, transcript: transcript(), notes: MeetingNotes(), picture: nil, now: now,
+            skipDecisionGate: true))
+        #expect(bypassed == ["回答します。"])
+        #expect(bypassedModel.requests.count == 1)
+
+        // 4. unfamiliarTerm gate: low probability skips LLM; high probability and errors call LLM.
+        let termSkipModel = ScriptedModel([call("report_term", #"{"term":"冪等性","explanation":"x"}"#)])
+        let termSkipAdvisor = MeetingAdvisor(
+            model: termSkipModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "has_unfamiliar_term": .init(type: "noul", noul: 0.25),
+                ])
+            }
+        )
+        #expect(try await termSkipAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now) == nil)
+        #expect(termSkipModel.requests.isEmpty)
+
+        let termHitModel = ScriptedModel([call("report_term", #"{"term":"冪等性","explanation":"何度しても同じ結果"}"#)])
+        let termHitAdvisor = MeetingAdvisor(
+            model: termHitModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "has_unfamiliar_term": .init(type: "noul", noul: 0.85),
+                ])
+            }
+        )
+        #expect(try await termHitAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now)
+            == MeetingTerm(term: "冪等性", explanation: "何度しても同じ結果"))
+        #expect(termHitModel.requests.count == 1)
+
+        let termFallbackModel = ScriptedModel([call("report_term", #"{"term":"冪等性","explanation":"何度しても同じ結果"}"#)])
+        let termFallbackAdvisor = MeetingAdvisor(
+            model: termFallbackModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in throw OperatorFailure.offline("down") }
+        )
+        #expect(try await termFallbackAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now)
+            == MeetingTerm(term: "冪等性", explanation: "何度しても同じ結果"))
+        #expect(termFallbackModel.requests.count == 1)
+
+        let termMissingModel = ScriptedModel([call("report_term", #"{"term":"冪等性","explanation":"何度しても同じ結果"}"#)])
+        let termMissingAdvisor = MeetingAdvisor(
+            model: termMissingModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in .init(model: "gemini-decision-2", answers: [:]) }
+        )
+        #expect(try await termMissingAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now)
+            == MeetingTerm(term: "冪等性", explanation: "何度しても同じ結果"))
+        #expect(termMissingModel.requests.count == 1)
+    }
 }

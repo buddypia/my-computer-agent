@@ -402,3 +402,233 @@ struct BrowserInferenceParsingTests {
         }
     }
 }
+
+@Suite("BrowserInference System One cascade")
+struct BrowserInferenceDecisionCascadeTests {
+    private struct MockDecision: TypeSafeEvaluating {
+        var handler: @Sendable (TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse
+        func evaluate(request: TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse {
+            try await handler(request)
+        }
+    }
+
+    private func answer(
+        element: String, elementConf: Float = 0.95,
+        method: String, methodConf: Float = 0.95,
+        twoStep: Float = 0.0,
+        pressKey: String = "other_or_none", pressConf: Float = 0.90,
+        textSpan: String? = nil, textSpanConf: Float = 0.90
+    ) -> TypeSafeClient.EvaluationResponse {
+        var answers: [String: TypeSafeClient.AnswerPayload] = [
+            "element_id": .init(type: "choice", choice: element, confidence: elementConf),
+            "method": .init(type: "choice", choice: method, confidence: methodConf),
+            "two_step": .init(type: "noul", noul: twoStep),
+            "press_key": .init(type: "choice", choice: pressKey, confidence: pressConf),
+        ]
+        if let textSpan {
+            answers["text_span"] = .init(type: "choice", choice: textSpan, confidence: textSpanConf)
+        }
+        return .init(model: "gemini-decision-2", answers: answers)
+    }
+
+    @Test("resolves click, rightClick, press, scrollTo, fill, variable fill, and twoStep without calling LLM")
+    func resolvesDirectly() async throws {
+        let llmCalls = CallRecorder()
+        let cases: [(instruction: String, response: TypeSafeClient.EvaluationResponse, expected: BrowserAction, twoStep: Bool)] = [
+            ("Click Sign in",
+             answer(element: "0-12", method: "click"),
+             BrowserAction(method: .click, elementID: "0-12", description: "button: Sign in", arguments: []),
+             false),
+            ("Right click Sign in",
+             answer(element: "0-12", method: "rightClick"),
+             BrowserAction(method: .click, elementID: "0-12", description: "button: Sign in", arguments: ["right"]),
+             false),
+            ("Press Enter on Email",
+             answer(element: "0-10", method: "press", pressKey: "Enter"),
+             BrowserAction(method: .press, elementID: "0-10", description: "textbox: Email", arguments: ["Enter"]),
+             false),
+            ("Scroll halfway down",
+             answer(element: "0-1", method: "scrollTo"),
+             BrowserAction(method: .scrollTo, elementID: "0-1", description: "RootWebArea: Login", arguments: ["50%"]),
+             false),
+            ("Fill email with \"alice@example.com\"",
+             answer(element: "0-10", method: "fill"),
+             BrowserAction(method: .fill, elementID: "0-10", description: "textbox: Email", arguments: ["alice@example.com"]),
+             false),
+            ("Fill password with %password%",
+             answer(element: "0-11", method: "fill"),
+             BrowserAction(method: .fill, elementID: "0-11", description: "textbox: Password", arguments: ["%password%"]),
+             false),
+            ("Select Japan from Country dropdown",
+             answer(element: "0-13", method: "click", twoStep: 0.85),
+             BrowserAction(method: .click, elementID: "0-13", description: "combobox: Country", arguments: []),
+             true),
+        ]
+
+        for testCase in cases {
+            let inference = BrowserInference(decisionClient: MockDecision { _ in testCase.response }) { _, user, _ in
+                llmCalls.append(user)
+                return #"{"action": null, "twoStep": false}"#
+            }
+            let decision = try await inference.act(instruction: testCase.instruction, outline: loginOutline)
+            #expect(decision.action == testCase.expected, "instruction: \(testCase.instruction)")
+            #expect(decision.twoStep == testCase.twoStep, "twoStep for: \(testCase.instruction)")
+        }
+        #expect(llmCalls.prompts.isEmpty)
+    }
+
+    @Test("high-confidence none on a complete outline returns nil action without calling LLM")
+    func confidentNone() async throws {
+        let llmCalls = CallRecorder()
+        let inference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "none", elementConf: 0.92, method: "none", methodConf: 0.90)
+        }) { _, user, _ in
+            llmCalls.append(user)
+            return #"{"action": null, "twoStep": false}"#
+        }
+        let decision = try await inference.act(instruction: "Click Checkout", outline: loginOutline)
+        #expect(decision.action == nil)
+        #expect(!decision.twoStep)
+        #expect(llmCalls.prompts.isEmpty)
+    }
+
+    @Test("low confidence, dragAndDrop, missing fill text, and decision errors escalate to LLM")
+    func escalatesToLLM() async throws {
+        let reply = #"{"action":{"elementId":"0-12","description":"Sign in","method":"click","arguments":[]},"twoStep":false}"#
+        let cases: [(instruction: String, client: MockDecision)] = [
+            ("Click Sign in", MockDecision { _ in answer(element: "0-12", elementConf: 0.50, method: "click") }),
+            ("Drag Email to Password", MockDecision { _ in answer(element: "0-10", method: "dragAndDrop") }),
+            ("Fill Email", MockDecision { _ in answer(element: "0-10", method: "fill") }),
+            ("Click Sign in", MockDecision { _ in throw LanguageModelError.transport("down") }),
+            ("Click Checkout", MockDecision { _ in answer(element: "none", elementConf: 0.92, method: "none", methodConf: 0.50) }),
+            ("Click Checkout", MockDecision { _ in answer(element: "0-12", elementConf: 0.95, method: "none", methodConf: 0.40) }),
+            ("Click Sign in", MockDecision { _ in .init(model: "gemini-decision-2", answers: [
+                "element_id": .init(type: "choice", choice: "0-12"),
+                "method": .init(type: "choice", choice: "click", confidence: 0.95),
+            ]) }),
+        ]
+        for testCase in cases {
+            let llmCalls = CallRecorder()
+            let inference = BrowserInference(decisionClient: testCase.client) { _, user, _ in
+                llmCalls.append(user)
+                return reply
+            }
+            let decision = try await inference.act(instruction: testCase.instruction, outline: loginOutline)
+            #expect(decision.action?.elementID == "0-12", "instruction: \(testCase.instruction)")
+            #expect(llmCalls.prompts.count == 1, "expected fallback LLM call for: \(testCase.instruction)")
+        }
+
+        // Truncated outline forces none to escalate to LLM.
+        let truncatedCalls = CallRecorder()
+        let truncatedOutline = loginOutline + "\n… 40 more lines omitted (use filter or max_depth to narrow)"
+        let truncatedInference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "none", elementConf: 0.99, method: "none", methodConf: 0.99)
+        }) { _, user, _ in
+            truncatedCalls.append(user)
+            return reply
+        }
+        let truncatedDecision = try await truncatedInference.act(instruction: "Click Checkout", outline: truncatedOutline)
+        #expect(truncatedDecision.action?.elementID == "0-12")
+        #expect(truncatedCalls.prompts.count == 1)
+    }
+
+    @Test("guards twoStep, step 2 exclusion, mentionVariables spans, and scroll percent word boundaries")
+    func cascadeEdgeCases() async throws {
+        // Non-dropdown button suppresses high two_step probability.
+        let buttonInference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "0-12", method: "click", twoStep: 0.90)
+        }) { _, _, _ in
+            Issue.record("Unexpected LLM fallback")
+            return #"{"action": null, "twoStep": false}"#
+        }
+        let buttonDecision = try await buttonInference.act(instruction: "Click Sign in", outline: loginOutline)
+        #expect(buttonDecision.action?.elementID == "0-12")
+        #expect(!buttonDecision.twoStep)
+
+        // Step 2 excludes previous.elementID from element_id criteria and selects 0-20.
+        final class RequestBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var last: TypeSafeClient.EvaluationRequest?
+            func set(_ req: TypeSafeClient.EvaluationRequest) { lock.withLock { last = req } }
+            var value: TypeSafeClient.EvaluationRequest? { lock.withLock { last } }
+        }
+        let box = RequestBox()
+        let step2Outline = """
+            [0-13] combobox: Country
+            [0-20] option: Japan
+            """
+        let step2Inference = BrowserInference(decisionClient: MockDecision { req in
+            box.set(req)
+            return answer(element: "0-20", method: "click")
+        }) { _, _, _ in
+            Issue.record("Unexpected LLM fallback")
+            return #"{"action": null, "twoStep": false}"#
+        }
+        let previous = BrowserAction(method: .click, elementID: "0-13", description: "combobox: Country", arguments: [])
+        let step2Decision = try await step2Inference.act(
+            instruction: "Select Japan from Country dropdown",
+            outline: step2Outline,
+            secondStepAfter: previous,
+            originalInstruction: "Select Japan from Country dropdown")
+        #expect(step2Decision.action?.elementID == "0-20")
+        let elementCriteria = try #require(box.value?.questions["element_id"]?.criteria)
+        #expect(elementCriteria["0-13"] == nil)
+        #expect(elementCriteria["0-20"] != nil)
+
+        // mentionVariables note does not pollute extractTextSpans with %variableNameHere%.
+        let instructed = BrowserSession.mentionVariables(["password": "secret"], in: "Fill password with %password%")
+        let spans = BrowserInference.extractTextSpans(from: instructed)
+        #expect(spans == ["%password%"])
+        #expect(!spans.contains("%variableNameHere%"))
+
+        // extractScrollPercent avoids substring false positives and accepts word-boundary keywords.
+        #expect(BrowserInference.extractScrollPercent(from: "Click send") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Open desktop settings") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Click stop") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Review on behalf of team") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "View pending items") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to top") == "0%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to the end") == "100%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to bottom") == "100%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll halfway") == "50%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to 0.25") == "25%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to 80%") == "80%")
+        #expect(BrowserInference.extractScrollPercent(from: "一番下までスクロール") == "100%")
+        #expect(BrowserInference.extractScrollPercent(from: "一番上までスクロール") == "0%")
+        #expect(BrowserInference.extractScrollPercent(from: "半分までスクロール") == "50%")
+    }
+
+    @Test("BrowserToolkit.makeSession excludes GeminiDecisionClient when non-Gemini is primary")
+    func makeSessionDecisionClientProviderGate() async {
+        let gemini = GeminiDecisionClient(apiKey: "g")
+        let credentials = CredentialStore(
+            overrides: ["gemini": "g", "openai-compatible": "o"],
+            environment: [:],
+            secrets: SecretStore(namespace: "com.buddypia.mca.tests.never-written"))
+        let settings = BrowserAutomationSettings()
+        let nonGeminiRouter = ModelRouter(
+            policy: RoutingPolicy(
+                routes: [settings.inferenceTask: ModelRef(provider: "openai-compatible", model: "gpt-test")],
+                fallbacks: [settings.inferenceTask: [ModelRef(provider: "gemini", model: "gemini-helium")]]
+            ),
+            credentials: credentials)
+        let nonGeminiSession = BrowserToolkit.makeSession(
+            router: nonGeminiRouter,
+            settings: settings,
+            privacy: AgentConfiguration(),
+            decisionClient: gemini)
+        #expect(await nonGeminiSession.inference?.decisionClient == nil)
+
+        let geminiRouter = ModelRouter(
+            policy: RoutingPolicy(
+                routes: [settings.inferenceTask: ModelRef(provider: "gemini", model: "gemini-helium")]
+            ),
+            credentials: credentials)
+        let geminiSession = BrowserToolkit.makeSession(
+            router: geminiRouter,
+            settings: settings,
+            privacy: AgentConfiguration(),
+            decisionClient: gemini)
+        #expect(await geminiSession.inference?.decisionClient is GeminiDecisionClient)
+    }
+}
