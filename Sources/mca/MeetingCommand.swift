@@ -67,7 +67,7 @@ enum MeetingCommand {
         let application = NSApplication.shared
         application.setActivationPolicy(.prohibited)
         Task {
-            if options.transcripts.isEmpty { await attend(options, engine) } else { await read(options, engine.model) }
+            if options.transcripts.isEmpty { await attend(options, engine) } else { await read(options, engine) }
             exit(0)
         }
         application.run()
@@ -150,10 +150,14 @@ enum MeetingCommand {
         }
     }
 
-    private static func read(_ options: Options, _ model: any OperatorModel) async {
+    private static func read(_ options: Options, _ engine: OperatorEngine) async {
         var profile = MeetingProfile()
         profile.about = options.about
-        let advisor = MeetingAdvisor(model: model, profile: profile, language: LanguagePreference.automatic.resolved())
+        let advisor = MeetingAdvisor(
+            model: engine.model,
+            profile: profile,
+            language: LanguagePreference.automatic.resolved(),
+            decisionClient: engine.decisionClient)
         do {
             let picture = try options.picture.map { try Data(contentsOf: URL(filePath: $0)) }
             for path in options.transcripts {
@@ -166,7 +170,7 @@ enum MeetingCommand {
             FileHandle.standardError.write(Data("\(error)\n".utf8))
             exit(1)
         }
-        await model.close()
+        await engine.model.close()
     }
 
     /// Lines are `them: …` or `me: …`. They are spaced out so that none counts as another's echo.

@@ -13,6 +13,8 @@ struct OperatorEngine {
     var provider: String
     /// Where more credit is bought.
     var billing: URL?
+    /// Decision client matching the chosen operator provider (Google Gemini only).
+    var decisionClient: (any TypeSafeEvaluating)? = nil
 
     /// The first model on the route for screens that has a key: Gemini, unless the user's
     /// configuration says otherwise. One with a client made for this goes before one without.
@@ -30,7 +32,11 @@ struct OperatorEngine {
         }
         return RoutedOperatorModel(router: router).map { model in
             OperatorEngine(
-                model: model, provider: SettingsModel.providers.first { $0.id == model.provider }?.title ?? model.provider)
+                model: model,
+                provider: SettingsModel.providers.first { $0.id == model.provider }?.title ?? model.provider,
+                decisionClient: model.provider == "gemini"
+                    ? SystemOneBackend.geminiDecisionClient(apiKey: credentials.key(for: "gemini"))
+                    : nil)
         }
     }
 
@@ -49,7 +55,8 @@ struct OperatorEngine {
     private static func gemini(_ model: String, key: @escaping @Sendable () -> String?) -> OperatorEngine {
         OperatorEngine(
             model: GeminiOperatorModel(model: model, key: key), provider: "Google Gemini",
-            billing: URL(string: "https://aistudio.google.com/billing"))
+            billing: URL(string: "https://aistudio.google.com/billing"),
+            decisionClient: SystemOneBackend.geminiDecisionClient(apiKey: key()))
     }
 
     private static func openAI(key: @escaping @Sendable () -> String?) -> OperatorEngine {

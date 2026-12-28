@@ -76,7 +76,11 @@ final class Meeting {
         var profile = MeetingProfile()
         profile.about = model.about
         return MeetingAdvisor(
-            model: engine.model, profile: profile, language: Localization.shared.language, isInPerson: model.isInPerson)
+            model: engine.model,
+            profile: profile,
+            language: Localization.shared.language,
+            isInPerson: model.isInPerson,
+            decisionClient: engine.decisionClient)
     }
 
     // MARK: - From beginning to end
@@ -228,11 +232,21 @@ final class Meeting {
     private func suggest(for line: MeetingLine) {
         suggesting?.cancel()
         suggesting = Task {
-            let picture = MeetingQuestion.refersToScreen(line.text) ? await environment.takePicture() : nil
+            let gate = await advisor.evaluateReplyNeed(transcript: transcript, notes: notes, now: Date())
+            guard !Task.isCancelled else { return }
+            if let gate, !gate.shouldReply { return }
+            let needsPicture = (gate?.refersToScreen ?? false) || MeetingQuestion.refersToScreen(line.text)
+            let picture = needsPicture ? await environment.takePicture() : nil
             guard !Task.isCancelled else { return }
             await write(
                 Card(.reply, subject: line.text),
-                advisor.advise(.replyIfNeeded, transcript: transcript, notes: notes, picture: picture, now: Date()))
+                advisor.advise(
+                    .replyIfNeeded,
+                    transcript: transcript,
+                    notes: notes,
+                    picture: picture,
+                    now: Date(),
+                    skipDecisionGate: gate != nil))
         }
     }
 

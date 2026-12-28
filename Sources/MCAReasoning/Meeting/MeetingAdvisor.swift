@@ -55,17 +55,69 @@ public actor MeetingAdvisor {
         public enum Revision: Sendable, Equatable { case shorter, different, deeper }
     }
 
+    public struct ReplyGate: Sendable, Equatable {
+        public var shouldReply: Bool
+        public var refersToScreen: Bool
+
+        public init(shouldReply: Bool, refersToScreen: Bool) {
+            self.shouldReply = shouldReply
+            self.refersToScreen = refersToScreen
+        }
+    }
+
     private let model: any OperatorModel
     private let profile: MeetingProfile
     private let language: Language
     private let isInPerson: Bool
+    private let decisionClient: (any TypeSafeEvaluating)?
 
     /// - Parameter isInPerson: everybody is heard through one microphone, so nobody's lines can be told from the user's.
-    public init(model: any OperatorModel, profile: MeetingProfile, language: Language, isInPerson: Bool = false) {
+    public init(
+        model: any OperatorModel,
+        profile: MeetingProfile,
+        language: Language,
+        isInPerson: Bool = false,
+        decisionClient: (any TypeSafeEvaluating)? = nil
+    ) {
         self.model = model
         self.profile = profile
         self.language = language
         self.isInPerson = isInPerson
+        self.decisionClient = decisionClient
+    }
+
+    /// Uses the System One decision client to check whether an automatic reply is warranted
+    /// and whether the latest question refers to something on the shared screen.
+    public func evaluateReplyNeed(
+        transcript: MeetingTranscript,
+        notes: MeetingNotes,
+        now: Date
+    ) async -> ReplyGate? {
+        guard let decisionClient else { return nil }
+        let talk = transcript.tail(seconds: 120, characters: 3500, now: now)
+        guard !talk.isEmpty else { return ReplyGate(shouldReply: false, refersToScreen: false) }
+        let request = TypeSafeClient.EvaluationRequest(
+            state: .dictionary([
+                "profile": .string(background),
+                "notes": .string(Self.render(notes)),
+                "transcript": .string(talk),
+                "is_in_person": .bool(isInPerson),
+            ]),
+            questions: [
+                "needs_reply": TypeSafeClient.QuestionPayload(
+                    type: "noul",
+                    instructions: "Based on profile, notes, and transcript, did 'them' ask the user (or the user's side) for an answer, opinion, confirmation, or action that the user has not answered yet? Answer yes for rising-intonation questions even without '?', polite requests expecting a response, and cases where the user only stalled ('えーと', 'um'). Answer no for questions to another named person, others talking among themselves, explanations, announcements, greetings, acknowledgements, rhetorical questions, or questions the user already answered."
+                ),
+                "refers_to_screen": TypeSafeClient.QuestionPayload(
+                    type: "noul",
+                    instructions: "Does the latest question or request in transcript refer to something visible on the shared screen (a slide, chart, table, document, error, or 'this/here/that') so that a screenshot is needed to answer it accurately?"
+                ),
+            ]
+        )
+        guard let response = try? await decisionClient.evaluate(request: request) else { return nil }
+        let needsReply = response.answers["needs_reply"]?.noul ?? 0
+        let refers = response.answers["refers_to_screen"]?.noul ?? 0
+        return ReplyGate(shouldReply: needsReply >= 0.45, refersToScreen: refers >= 0.55)
     }
 
     /// Opens the connection, so that the first question does not have to wait for it.
@@ -76,7 +128,8 @@ public actor MeetingAdvisor {
 
     /// The card's text so far, each element the whole text. Cancelling the consumer cancels the request.
     public nonisolated func advise(
-        _ request: Request, transcript: MeetingTranscript, notes: MeetingNotes, picture: Data?, now: Date
+        _ request: Request, transcript: MeetingTranscript, notes: MeetingNotes, picture: Data?, now: Date,
+        skipDecisionGate: Bool = false
     ) -> AsyncThrowingStream<String, any Error> {
         let (task, seconds, characters): (String, TimeInterval, Int) = switch request {
         case .reply: (MeetingPrompt.reply, 120, 3500)
@@ -102,6 +155,12 @@ public actor MeetingAdvisor {
         return AsyncThrowingStream { continuation in
             let work = Task {
                 do {
+                    if case .replyIfNeeded = request, !skipDecisionGate, self.decisionClient != nil,
+                       let gate = await self.evaluateReplyNeed(transcript: transcript, notes: notes, now: now),
+                       !gate.shouldReply {
+                        continuation.finish()
+                        return
+                    }
                     _ = try await stream(response) { continuation.yield($0) }
                     continuation.finish()
                 } catch {
@@ -117,6 +176,25 @@ public actor MeetingAdvisor {
         let talk = transcript.tail(seconds: 60, characters: 2000, now: now)
         guard !talk.isEmpty else { return nil }
         let excluded = excluding.union(profile.knownTerms)
+        if let decisionClient {
+            let gateRequest = TypeSafeClient.EvaluationRequest(
+                state: .dictionary([
+                    "profile": .string(background),
+                    "excluded": .string(excluded.sorted().joined(separator: ", ")),
+                    "transcript": .string(talk),
+                ]),
+                questions: [
+                    "has_unfamiliar_term": TypeSafeClient.QuestionPayload(
+                        type: "noul",
+                        instructions: "Does transcript contain a specific technical term, abbreviation, or domain jargon that this user (given profile) most likely does not know, and that is NOT in excluded, NOT a person's name, and NOT ordinary office vocabulary (such as deadline, migration, production, progress, or risk)?"
+                    ),
+                ]
+            )
+            if let gateResponse = try? await decisionClient.evaluate(request: gateRequest),
+               (gateResponse.answers["has_unfamiliar_term"]?.noul ?? 0) < 0.55 {
+                return nil
+            }
+        }
         let material = [
             background, Self.block("excluded", excluded.sorted().joined(separator: ", ")),
             Self.block("transcript", talk),

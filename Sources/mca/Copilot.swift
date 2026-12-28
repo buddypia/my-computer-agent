@@ -345,6 +345,7 @@ final class Copilot {
         }
         let credentials = CredentialStore()
         router = ModelRouter(policy: configuration.routing, credentials: credentials)
+        let liveDecisionClient = SystemOneBackend.liveDecisionClient(model: configuration.embeddingGemmaModel)
 
         let approver = toolApprover()
         let tools = ToolRegistry(tools: [
@@ -372,13 +373,18 @@ final class Copilot {
         ] + (configuration.browser.enabled
             ? BrowserToolkit.tools(
                 session: BrowserToolkit.makeSession(
-                    router: router, settings: configuration.browser, privacy: configuration, keystrokeApprover: approver),
+                    router: router,
+                    settings: configuration.browser,
+                    privacy: configuration,
+                    keystrokeApprover: approver,
+                    decisionClient: liveDecisionClient),
                 approver: approver)
             : []))
         agent = Agent(
             router: router, store: store, tools: tools, health: health,
             minimumAlertGap: configuration.minSecondsBetweenProactiveAlerts,
-            language: Localization.shared.language)
+            language: Localization.shared.language,
+            decisionClient: liveDecisionClient)
 
         if screenWatcher == nil {
             screenWatcher = ScreenWatcher(
@@ -1694,7 +1700,8 @@ final class Copilot {
                 // paying the five-second cadence to rediscover it. Re-checked
                 // on a slow beat rather than never, so granting the missing
                 // thing recovers the watch without a relaunch.
-                if let reason = self.router.blockedReason(for: .triage) {
+                if self.decisionEngine.client is SystemOneBackend.Offline,
+                   let reason = self.router.blockedReason(for: .triage) {
                     await self.health.set(.reasoning, .degraded(
                         reason: "proactive watch paused — \(reason)"))
                     try? await Task.sleep(for: .seconds(60))

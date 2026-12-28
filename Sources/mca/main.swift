@@ -268,7 +268,8 @@ func runMCPServer(arguments: [String] = []) async {
             // The MCP server approves each acting call as a whole.
             let session = BrowserToolkit.makeSession(
                 router: router, settings: configuration.browser, privacy: configuration,
-                keystrokeApprover: AutoApproveToolApprover())
+                keystrokeApprover: AutoApproveToolApprover(),
+                decisionClient: SystemOneBackend.liveDecisionClient(model: configuration.embeddingGemmaModel))
             extraTools = BrowserToolkit.tools(session: session, approver: approver)
         }
         let server = ContextMCPServer(store: store, extraTools: extraTools, approver: approver)
@@ -290,6 +291,7 @@ func runAsk(question: String) async {
     do {
         let store = try SQLiteContextStore(url: configuration.databaseURL)
         let router = ModelRouter(policy: configuration.routing, credentials: CredentialStore())
+        let liveDecisionClient = SystemOneBackend.liveDecisionClient(model: configuration.embeddingGemmaModel)
         // y/N on the terminal; refuses when stdin is not one.
         let approver = TerminalToolApprover()
         let tools = ToolRegistry(tools: [
@@ -308,11 +310,16 @@ func runAsk(question: String) async {
         ] + (configuration.browser.enabled
             ? BrowserToolkit.tools(
                 session: BrowserToolkit.makeSession(
-                    router: router, settings: configuration.browser, privacy: configuration, keystrokeApprover: approver),
+                    router: router,
+                    settings: configuration.browser,
+                    privacy: configuration,
+                    keystrokeApprover: approver,
+                    decisionClient: liveDecisionClient),
                 approver: approver)
             : []))
         let agent = Agent(
-            router: router, store: store, tools: tools, health: HealthRegistry())
+            router: router, store: store, tools: tools, health: HealthRegistry(),
+            decisionClient: liveDecisionClient)
 
         // Printed from the return value when nothing streamed, not only from the
         // token callback: a provider that answers without streaming still has to

@@ -50,6 +50,29 @@ public enum SystemOneBackend {
         }
     }
 
+    /// The resolved System One client for gating/selection call sites, or `nil` when offline.
+    public static func liveDecisionClient(
+        model: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        secrets: SecretStore = .shared
+    ) -> (any TypeSafeEvaluating)? {
+        let client = resolve(model: model, environment: environment, secrets: secrets)
+        if client is Offline { return nil }
+        if client is CloudflareClefClient { CloudflareCredentials.shared.prefetch() }
+        return client
+    }
+
+    /// A Gemini Decisions client bound to `apiKey`, or `nil` when offline or keyless.
+    /// Used where data must stay with Google only when Gemini is already the active provider.
+    public static func geminiDecisionClient(
+        apiKey: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (any TypeSafeEvaluating)? {
+        guard environment["MCA_SYSTEM_ONE"]?.lowercased() != "offline",
+              let apiKey, !apiKey.isEmpty else { return nil }
+        return GeminiDecisionClient(apiKey: apiKey)
+    }
+
     /// The selected window, or the display for an unscoped caller, as a JPEG small enough for Clef.
     /// Its token estimate scales
     /// with the base64 size; 1024px overflows the 65k window, 768px does not.

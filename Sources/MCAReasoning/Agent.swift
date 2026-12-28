@@ -1,6 +1,8 @@
 import Foundation
+import ImageIO
 import MCACore
 import MCAMemory
+import MCASensing
 import OSLog
 
 /// What the agent decided to do about a moment of desktop activity.
@@ -91,6 +93,7 @@ public actor Agent {
     private let store: any ContextStoring
     private let tools: ToolRegistry
     private let health: HealthRegistry
+    private let decisionClient: (any TypeSafeEvaluating)?
 
     /// Guards against re-alerting on the same thing. Keyed by a hash of the
     /// triggering text.
@@ -115,7 +118,8 @@ public actor Agent {
         tools: ToolRegistry,
         health: HealthRegistry,
         minimumAlertGap: TimeInterval = 60,
-        language: Language = .english
+        language: Language = .english,
+        decisionClient: (any TypeSafeEvaluating)? = nil
     ) {
         self.router = router
         self.store = store
@@ -123,6 +127,31 @@ public actor Agent {
         self.health = health
         self.minimumAlertGap = minimumAlertGap
         self.language = language
+        self.decisionClient = decisionClient
+    }
+
+    private func activeDecisionClient(
+        for task: AgentTask,
+        requirePrimaryForGemini: Bool
+    ) -> (any TypeSafeEvaluating)? {
+        guard let decisionClient else { return nil }
+        if decisionClient is GeminiDecisionClient {
+            let chain = router.usableChain(for: task)
+            if requirePrimaryForGemini {
+                return chain.first?.provider == "gemini" ? decisionClient : nil
+            }
+            return chain.contains(where: { $0.provider == "gemini" }) ? decisionClient : nil
+        }
+        return decisionClient
+    }
+
+    static func decisionImageDataURL(for attachment: ImageAttachment) -> String {
+        if let source = CGImageSourceCreateWithData(attachment.data as CFData, nil),
+           let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+           let jpeg = ImageEncoder.jpeg(cgImage, maximumDimension: 768, quality: 0.6) {
+            return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
+        }
+        return "data:\(attachment.mimeType);base64,\(attachment.data.base64EncodedString())"
     }
 
     /// Changes the language of everything written from here on.
@@ -155,6 +184,53 @@ public actor Agent {
         let newestID = observations.max { $0.timestamp < $1.timestamp }?.id
         if let newestID, newestID == lastTriagedNewestID {
             return .ignore
+        }
+
+        if let client = activeDecisionClient(for: .triage, requirePrimaryForGemini: false) {
+            let request = TypeSafeClient.EvaluationRequest(
+                state: .dictionary(["desktop_activity": .string(context)]),
+                questions: [
+                    "should_interrupt": TypeSafeClient.QuestionPayload(
+                        type: "noul",
+                        instructions: "Is there something happening right now in desktop_activity that is worth interrupting the user about — specifically a concrete unfixed error/failure, a newly stated commitment or deadline, an unanswered question directed at the user, or a visible risk of data loss or shipping something broken? Answer no for ordinary work, reading, normal conversation, or when uncertain."
+                    ),
+                    "category": TypeSafeClient.QuestionPayload(
+                        type: "choice",
+                        instructions: "Which category best fits the reason to interrupt, or none if no interruption is warranted?",
+                        criteria: [
+                            "error": "A concrete error, build failure, crash, or failed test visible on screen that is not obviously already fixed.",
+                            "action_item": "A commitment, task, or deadline someone just stated.",
+                            "question": "A question directed at the user that they appear not to have answered.",
+                            "risk": "A visible risk of data loss, secret exposure, destructive command, or shipping something broken.",
+                            "none": "Ordinary work, reading, normal conversation, or nothing worth interrupting for.",
+                        ]
+                    ),
+                ]
+            )
+            do {
+                let response = try await client.evaluate(request: request)
+                lastTriagedNewestID = newestID
+                let prob = Double(response.answers["should_interrupt"]?.noul ?? 0)
+                let category = response.answers["category"]?.choice ?? "none"
+                guard prob >= 0.65, category != "none" else {
+                    return .ignore
+                }
+                let fingerprint = "\(category):\(context.prefix(240).lowercased())".hashValue
+                if let firedAt = recentlyAlerted[fingerprint],
+                   Date().timeIntervalSince(firedAt) < 1800 {
+                    return .ignore
+                }
+                recentlyAlerted[fingerprint] = Date()
+                pruneAlertHistory()
+                return TriageDecision(
+                    shouldInterrupt: true,
+                    headline: "",
+                    category: category,
+                    confidence: prob
+                )
+            } catch {
+                log.debug("Decision triage unavailable (\(error.localizedDescription, privacy: .public)); falling back to router.")
+            }
         }
 
         let schema = Data("""
@@ -232,29 +308,56 @@ public actor Agent {
 
         let context = ContextFormatter.synthesize(observations, maxCharacters: 5000)
         do {
+            let promptText: String
+            if decision.headline.isEmpty {
+                promptText = """
+                    \(context)
+
+                    A screener flagged this as category: \(decision.category).
+                    Write the advice card with the first line as a headline under 60 characters naming the specific issue, followed by the short advice body on the remaining lines.
+                    """
+            } else {
+                promptText = """
+                    \(context)
+
+                    A local screener flagged this as: \(decision.headline)
+                    Write the advice card.
+                    """
+            }
             let response = try await router.run(
                 task: .classify,
                 transcript: [
                     .instructions(Prompts.proactive + Prompts.languageDirective(language)),
-                    .prompt(Prompt(text: """
-                        \(context)
-
-                        A local screener flagged this as: \(decision.headline)
-                        Write the advice card.
-                        """)),
+                    .prompt(Prompt(text: promptText)),
                 ],
                 temperature: 0.2)
 
-            let body = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !body.isEmpty else { return nil }
+            let raw = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return nil }
+
+            let title: String
+            let body: String
+            if decision.headline.isEmpty {
+                var lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
+                let firstLine = String(lines.removeFirst())
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "# ").union(.whitespaces))
+                guard !firstLine.isEmpty else { return nil }
+                let rest = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                title = firstLine
+                body = rest.isEmpty ? firstLine : rest
+            } else {
+                title = decision.headline
+                body = raw
+            }
 
             lastAlertAt = Date()
             return AgentCard(
-                title: decision.headline,
+                title: title,
                 body: body,
                 severity: severity(for: decision.category))
         } catch {
             log.warning("Elaboration failed: \(error.localizedDescription, privacy: .public)")
+            guard !decision.headline.isEmpty else { return nil }
             // Still worth surfacing the headline: the local gate already
             // decided this matters, and a degraded card beats silence.
             lastAlertAt = Date()
@@ -787,8 +890,43 @@ public actor Agent {
                 """ + Prompts.languageDirective(language)
         }
 
+        let task: AgentTask = screenshot == nil ? .classify : .vision
+        if let client = activeDecisionClient(for: task, requirePrimaryForGemini: true),
+           screenshot == nil || client.acceptsImages {
+            let images = screenshot.map { [Self.decisionImageDataURL(for: $0)] }
+            let request = TypeSafeClient.EvaluationRequest(
+                state: .dictionary([
+                    "role_objective": .string(effectivePrompt),
+                    "target": .string(originTarget ?? "active window"),
+                    "screen_text": .string(context.isEmpty ? "(none)" : String(context.prefix(4000))),
+                    "already_given": .string(alreadySaid),
+                ]),
+                questions: [
+                    "should_advise": TypeSafeClient.QuestionPayload(
+                        type: "noul",
+                        instructions: "According to role_objective, is there something concrete, notable, and newly worth telling the user right now in screen_text or the attached screenshot (such as an unfixed error, concrete mistake, risk, or direct match to the objective)? Answer no for ordinary work, nothing notable, or when uncertain."
+                    ),
+                    "repeats_previous": TypeSafeClient.QuestionPayload(
+                        type: "noul",
+                        instructions: "Would advising on what is currently shown merely repeat, restate, or slightly reword something already listed in already_given?"
+                    ),
+                ],
+                images: images
+            )
+            do {
+                let response = try await client.evaluate(request: request)
+                let shouldAdvise = response.answers["should_advise"]?.noul ?? 0
+                let repeats = response.answers["repeats_previous"]?.noul ?? 0
+                if shouldAdvise < 0.55 || repeats >= 0.70 {
+                    return nil
+                }
+            } catch {
+                log.warning("Decision screen-watch gate failed (\(error.localizedDescription, privacy: .public)); falling back to router.")
+            }
+        }
+
         let response = try await router.run(
-            task: screenshot == nil ? .classify : .vision,
+            task: task,
             transcript: [
                 .instructions(instructions),
                 .prompt(Prompt(

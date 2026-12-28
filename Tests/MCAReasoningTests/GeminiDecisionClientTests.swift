@@ -107,4 +107,17 @@ struct GeminiDecisionClientTests {
             environment: both.merging(["MCA_EMBEDDING_GEMMA_URL": "http://127.0.0.1:8765/v1/evaluate"]) { $1 },
             secrets: empty) is EmbeddingGemmaClient)
     }
+
+    @Test("liveDecisionClient and geminiDecisionClient honor keys and MCA_SYSTEM_ONE=offline")
+    func decisionClientHelpers() {
+        #expect(SystemOneBackend.liveDecisionClient(environment: ["GEMINI_API_KEY": "g"], secrets: empty) is GeminiDecisionClient)
+        #expect(SystemOneBackend.liveDecisionClient(environment: [:], secrets: empty) == nil)
+        #expect(SystemOneBackend.liveDecisionClient(
+            environment: ["GEMINI_API_KEY": "g", "MCA_SYSTEM_ONE": "offline"], secrets: empty) == nil)
+
+        #expect(SystemOneBackend.geminiDecisionClient(apiKey: "g", environment: [:]) is GeminiDecisionClient)
+        #expect(SystemOneBackend.geminiDecisionClient(apiKey: nil, environment: [:]) == nil)
+        #expect(SystemOneBackend.geminiDecisionClient(apiKey: "", environment: [:]) == nil)
+        #expect(SystemOneBackend.geminiDecisionClient(apiKey: "g", environment: ["MCA_SYSTEM_ONE": "offline"]) == nil)
+    }
 }

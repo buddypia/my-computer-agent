@@ -656,7 +656,8 @@ public enum BrowserToolkit {
     /// matching it is never captured.
     public static func makeSession(
         router: ModelRouter?, settings: BrowserAutomationSettings, privacy: AgentConfiguration,
-        keystrokeApprover: any ToolApproving = DenyAllToolApprover()
+        keystrokeApprover: any ToolApproving = DenyAllToolApprover(),
+        decisionClient: (any TypeSafeEvaluating)? = nil
     ) -> BrowserSession {
         let cdp = CDPBrowserDriver(
             settings: CDPBrowserSettings(
@@ -726,7 +727,21 @@ public enum BrowserToolkit {
             )
             drivers.append(axDriver)
         }
-        let inference = router.map { BrowserInference(router: $0, task: settings.inferenceTask, userInstructions: settings.instructions ?? "") }
+        let activeDecisionClient: (any TypeSafeEvaluating)? = {
+            guard let decisionClient else { return nil }
+            if decisionClient is GeminiDecisionClient {
+                return router?.usableChain(for: settings.inferenceTask).first?.provider == "gemini" ? decisionClient : nil
+            }
+            return decisionClient
+        }()
+        let inference = router.map {
+            BrowserInference(
+                router: $0,
+                task: settings.inferenceTask,
+                userInstructions: settings.instructions ?? "",
+                decisionClient: activeDecisionClient
+            )
+        }
         return BrowserSession(drivers: drivers, inference: inference, keystrokeApprover: keystrokeApprover)
     }
 }

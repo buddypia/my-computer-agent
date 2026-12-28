@@ -402,3 +402,114 @@ struct BrowserInferenceParsingTests {
         }
     }
 }
+
+@Suite("BrowserInference System One cascade")
+struct BrowserInferenceDecisionCascadeTests {
+    private struct MockDecision: TypeSafeEvaluating {
+        var handler: @Sendable (TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse
+        func evaluate(request: TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse {
+            try await handler(request)
+        }
+    }
+
+    private func answer(
+        element: String, elementConf: Float = 0.95,
+        method: String, methodConf: Float = 0.95,
+        twoStep: Float = 0.0,
+        pressKey: String = "other_or_none", pressConf: Float = 0.90,
+        textSpan: String? = nil, textSpanConf: Float = 0.90
+    ) -> TypeSafeClient.EvaluationResponse {
+        var answers: [String: TypeSafeClient.AnswerPayload] = [
+            "element_id": .init(type: "choice", choice: element, confidence: elementConf),
+            "method": .init(type: "choice", choice: method, confidence: methodConf),
+            "two_step": .init(type: "noul", noul: twoStep),
+            "press_key": .init(type: "choice", choice: pressKey, confidence: pressConf),
+        ]
+        if let textSpan {
+            answers["text_span"] = .init(type: "choice", choice: textSpan, confidence: textSpanConf)
+        }
+        return .init(model: "gemini-decision-2", answers: answers)
+    }
+
+    @Test("resolves click, rightClick, press, scrollTo, fill, variable fill, and twoStep without calling LLM")
+    func resolvesDirectly() async throws {
+        let llmCalls = CallRecorder()
+        let cases: [(instruction: String, response: TypeSafeClient.EvaluationResponse, expected: BrowserAction, twoStep: Bool)] = [
+            ("Click Sign in",
+             answer(element: "0-12", method: "click"),
+             BrowserAction(method: .click, elementID: "0-12", description: "button: Sign in", arguments: []),
+             false),
+            ("Right click Sign in",
+             answer(element: "0-12", method: "rightClick"),
+             BrowserAction(method: .click, elementID: "0-12", description: "button: Sign in", arguments: ["right"]),
+             false),
+            ("Press Enter on Email",
+             answer(element: "0-10", method: "press", pressKey: "Enter"),
+             BrowserAction(method: .press, elementID: "0-10", description: "textbox: Email", arguments: ["Enter"]),
+             false),
+            ("Scroll halfway down",
+             answer(element: "0-1", method: "scrollTo"),
+             BrowserAction(method: .scrollTo, elementID: "0-1", description: "RootWebArea: Login", arguments: ["50%"]),
+             false),
+            ("Fill email with \"alice@example.com\"",
+             answer(element: "0-10", method: "fill"),
+             BrowserAction(method: .fill, elementID: "0-10", description: "textbox: Email", arguments: ["alice@example.com"]),
+             false),
+            ("Fill password with %password%",
+             answer(element: "0-11", method: "fill"),
+             BrowserAction(method: .fill, elementID: "0-11", description: "textbox: Password", arguments: ["%password%"]),
+             false),
+            ("Select Japan from Country dropdown",
+             answer(element: "0-13", method: "click", twoStep: 0.85),
+             BrowserAction(method: .click, elementID: "0-13", description: "combobox: Country", arguments: []),
+             true),
+        ]
+
+        for testCase in cases {
+            let inference = BrowserInference(decisionClient: MockDecision { _ in testCase.response }) { _, user, _ in
+                llmCalls.append(user)
+                return #"{"action": null, "twoStep": false}"#
+            }
+            let decision = try await inference.act(instruction: testCase.instruction, outline: loginOutline)
+            #expect(decision.action == testCase.expected, "instruction: \(testCase.instruction)")
+            #expect(decision.twoStep == testCase.twoStep, "twoStep for: \(testCase.instruction)")
+        }
+        #expect(llmCalls.prompts.isEmpty)
+    }
+
+    @Test("high-confidence none on a complete outline returns nil action without calling LLM")
+    func confidentNone() async throws {
+        let llmCalls = CallRecorder()
+        let inference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "none", elementConf: 0.92, method: "none", methodConf: 0.90)
+        }) { _, user, _ in
+            llmCalls.append(user)
+            return #"{"action": null, "twoStep": false}"#
+        }
+        let decision = try await inference.act(instruction: "Click Checkout", outline: loginOutline)
+        #expect(decision.action == nil)
+        #expect(!decision.twoStep)
+        #expect(llmCalls.prompts.isEmpty)
+    }
+
+    @Test("low confidence, dragAndDrop, missing fill text, and decision errors escalate to LLM")
+    func escalatesToLLM() async throws {
+        let reply = #"{"action":{"elementId":"0-12","description":"Sign in","method":"click","arguments":[]},"twoStep":false}"#
+        let cases: [(instruction: String, client: MockDecision)] = [
+            ("Click Sign in", MockDecision { _ in answer(element: "0-12", elementConf: 0.50, method: "click") }),
+            ("Drag Email to Password", MockDecision { _ in answer(element: "0-10", method: "dragAndDrop") }),
+            ("Fill Email", MockDecision { _ in answer(element: "0-10", method: "fill") }),
+            ("Click Sign in", MockDecision { _ in throw LanguageModelError.transport("down") }),
+        ]
+        for testCase in cases {
+            let llmCalls = CallRecorder()
+            let inference = BrowserInference(decisionClient: testCase.client) { _, user, _ in
+                llmCalls.append(user)
+                return reply
+            }
+            let decision = try await inference.act(instruction: testCase.instruction, outline: loginOutline)
+            #expect(decision.action?.elementID == "0-12", "instruction: \(testCase.instruction)")
+            #expect(llmCalls.prompts.count == 1, "expected fallback LLM call for: \(testCase.instruction)")
+        }
+    }
+}
