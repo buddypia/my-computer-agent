@@ -104,3 +104,32 @@ test('raw strings do not count as code', () => {
   assert.equal(measure('let s = #"x" #expect(2 == 2) "#\n#expect(1)').asserts, 1);
   assert.equal(measure('let s = ##"a"# #expect(x) "##\n').asserts, 0);
 });
+
+test('non-Test calls with arguments: [] are not flagged as empty parameterized tests', () => {
+  const before = '@Test func a() { #expect(true) }';
+  const after = '@Test func a() {\n  let _ = BrowserAction(method: .click, elementID: "0-12", description: "button: Sign in", arguments: [])\n  let _ = ToolCall(id: "1", name: "t", arguments: [])\n  #expect(true)\n}';
+  assert.equal(measure(after).emptyArgs, 0);
+  assert.deepEqual(signals(before, after, 'Tests/MCAReasoningTests/BrowserToolsTests.swift'), []);
+
+  const browserTools = readFileSync(new URL('../../../Tests/MCAReasoningTests/BrowserToolsTests.swift', import.meta.url), 'utf-8');
+  assert.equal(measure(browserTools).emptyArgs, 0);
+});
+
+test('empty @Test(arguments:) variants are flagged while non-empty nested arrays are not', () => {
+  const before = '@Test("ok", arguments: [1, 2]) func a(x: Int) { #expect(x > 0) }';
+  for (const attr of [
+    '@Test("label", .tags(.x), arguments: [])',
+    '@Test(\n  "label",\n  arguments: [\n  ]\n)',
+    '@Test(arguments: [1, 2], [])',
+    '@Test(arguments: zip([1, 2], []))',
+    '@Test(arguments: [:])',
+    '@Test(arguments: [String: Int]())',
+    '@Test(arguments: Dictionary<String, Int>())',
+    '@Test(arguments: Set<Int>())',
+  ]) {
+    const after = `${attr} func a(x: Int) { #expect(x > 0) }`;
+    assert.ok(signals(before, after, 'Tests/X/A.swift').includes(SWIFT_BAR_MOVE.EMPTY_ARGUMENTS), attr);
+  }
+  const nested = '@Test(arguments: [[], [1]]) func a(xs: [Int]) { #expect(xs.count >= 0) }';
+  assert.equal(measure(nested).emptyArgs, 0);
+});

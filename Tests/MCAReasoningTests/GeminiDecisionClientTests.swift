@@ -111,6 +111,11 @@ struct GeminiDecisionClientTests {
     @Test("liveDecisionClient and geminiDecisionClient honor keys and MCA_SYSTEM_ONE=offline")
     func decisionClientHelpers() {
         #expect(SystemOneBackend.liveDecisionClient(environment: ["GEMINI_API_KEY": "g"], secrets: empty) is GeminiDecisionClient)
+        #expect(SystemOneBackend.liveDecisionClient(environment: ["TYPESAFE_API_KEY": "t"], secrets: empty) is TypeSafeClient)
+        #expect(SystemOneBackend.liveDecisionClient(
+            environment: ["MCA_EMBEDDING_GEMMA_URL": "http://127.0.0.1:8765/v1/evaluate"], secrets: empty) is EmbeddingGemmaClient)
+        #expect(SystemOneBackend.liveDecisionClient(
+            environment: ["MCA_SYSTEM_ONE": "local"], secrets: empty) is EmbeddingGemmaClient)
         #expect(SystemOneBackend.liveDecisionClient(environment: [:], secrets: empty) == nil)
         #expect(SystemOneBackend.liveDecisionClient(
             environment: ["MCA_SYSTEM_ONE": "gemini"], secrets: empty) == nil)
@@ -118,8 +123,17 @@ struct GeminiDecisionClientTests {
             environment: ["MCA_SYSTEM_ONE": "typesafe"], secrets: empty) == nil)
         #expect(SystemOneBackend.liveDecisionClient(
             environment: ["GEMINI_API_KEY": "g", "MCA_SYSTEM_ONE": "offline"], secrets: empty) == nil)
+        // Unknown MCA_SYSTEM_ONE values fail closed across resolve, liveDecisionClient, and geminiDecisionClient.
+        #expect(SystemOneBackend.resolve(
+            environment: ["GEMINI_API_KEY": "g", "MCA_SYSTEM_ONE": "foo"], secrets: empty) is SystemOneBackend.Offline)
+        #expect(SystemOneBackend.liveDecisionClient(
+            environment: ["GEMINI_API_KEY": "g", "MCA_SYSTEM_ONE": "foo"], secrets: empty) == nil)
+        #expect(SystemOneBackend.geminiDecisionClient(
+            apiKey: "g", environment: ["MCA_SYSTEM_ONE": "foo"]) == nil)
 
         #expect(SystemOneBackend.geminiDecisionClient(apiKey: "g", environment: [:]) is GeminiDecisionClient)
+        #expect(SystemOneBackend.geminiDecisionClient(
+            apiKey: "g", environment: ["MCA_SYSTEM_ONE": "gemini-decision-2"]) is GeminiDecisionClient)
         #expect(SystemOneBackend.geminiDecisionClient(apiKey: nil, environment: [:]) == nil)
         #expect(SystemOneBackend.geminiDecisionClient(apiKey: "", environment: [:]) == nil)
         #expect(SystemOneBackend.geminiDecisionClient(apiKey: "g", environment: ["MCA_SYSTEM_ONE": "offline"]) == nil)
@@ -128,6 +142,11 @@ struct GeminiDecisionClientTests {
         #expect(SystemOneBackend.geminiDecisionClient(
             apiKey: "g",
             environment: ["MCA_EMBEDDING_GEMMA_URL": "http://127.0.0.1:8765/v1/evaluate"]) == nil)
+        // Empty MCA_EMBEDDING_GEMMA_URL is treated as unset everywhere.
+        #expect(!EmbeddingGemmaClient(environment: ["MCA_EMBEDDING_GEMMA_URL": ""]).isConfigured)
+        #expect(SystemOneBackend.geminiDecisionClient(
+            apiKey: "g",
+            environment: ["MCA_EMBEDDING_GEMMA_URL": ""]) is GeminiDecisionClient)
         #expect(SystemOneBackend.geminiDecisionClient(
             apiKey: "g",
             environment: [

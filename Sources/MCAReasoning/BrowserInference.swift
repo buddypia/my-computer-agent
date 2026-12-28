@@ -134,7 +134,8 @@ public struct BrowserInference: Sendable {
         let candidateElements: [(id: String, summary: String)]
         if let previous {
             let filtered = elements.filter { $0.id != previous.elementID }
-            candidateElements = filtered.isEmpty ? elements : filtered
+            guard !filtered.isEmpty else { return nil }
+            candidateElements = filtered
         } else {
             candidateElements = elements
         }
@@ -279,6 +280,7 @@ public struct BrowserInference: Sendable {
         }
 
         guard elementConf >= 0.78, methodConf >= 0.78,
+              methodCriteria[methodChoice] != nil,
               let selectedElement = candidates.first(where: { $0.id == elementChoice }) else {
             return nil
         }
@@ -460,11 +462,15 @@ public struct BrowserInference: Sendable {
     }
 
     static func extractScrollPercent(from instruction: String) -> String? {
-        if let regex = try? NSRegularExpression(pattern: #"(\d{1,3})\s*%"#),
-           let match = regex.firstMatch(in: instruction, range: NSRange(instruction.startIndex..., in: instruction)),
-           let pctRange = Range(match.range(at: 1), in: instruction),
-           let pct = Int(instruction[pctRange]), (0...100).contains(pct) {
-            return "\(pct)%"
+        if let regex = try? NSRegularExpression(pattern: #"(?<![\d.-])(\d+)\s*%"#) {
+            let range = NSRange(instruction.startIndex..., in: instruction)
+            for match in regex.matches(in: instruction, range: range) {
+                guard let pctRange = Range(match.range(at: 1), in: instruction),
+                      let pct = Int(instruction[pctRange]), (0...100).contains(pct) else {
+                    continue
+                }
+                return "\(pct)%"
+            }
         }
         if let regex = try? NSRegularExpression(pattern: #"(?<![\d.])(0\.\d+|1\.0+)(?![\d.])"#),
            let match = regex.firstMatch(in: instruction, range: NSRange(instruction.startIndex..., in: instruction)),

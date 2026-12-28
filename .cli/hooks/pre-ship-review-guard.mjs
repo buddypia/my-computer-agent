@@ -24,7 +24,7 @@
  */
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   readStdin,
   output,
@@ -430,6 +430,170 @@ export function buildStaleMarkerDenyMessage(branch, ageMin, helperPath) {
   ].join('\n');
 }
 
+// Match direct `gh pr [flags] merge ...` invocations to keep Pre-Ship / trust / quality ledgers in sync.
+const GH_PR_MERGE_RE = new RegExp(
+  CMD_ANCHOR_SRC +
+    '(?:cd\\s+("[^"]*"|\'[^\']*\'|\\S+)\\s*&&\\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|\'[^\']*\'|[^\\s;&|]*)\\s+)*)?' +
+    '(?:env\\s+(?:(?:-C\\s+("[^"]*"|\'[^\']*\'|\\S+)|-u\\s+\\S+|-[a-zA-Z]+|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|\'[^\']*\'|[^\\s;&|]*))\\s+)*)?' +
+    '(?:\\S*\\/)?gh\\s+pr\\s+' +
+    '((?:(?:-R|--repo)(?:=|\\s+)(?:"[^"]*"|\'[^\']*\'|\\S+)\\s+|-[a-zA-Z0-9-]+(?:=(?:"[^"]*"|\'[^\']*\'|\\S*))?\\s+)*)' +
+    'merge(?=\\s|$|[;&|\\n])' +
+    '([^;&|\\n]*)',
+  'g',
+);
+
+function stripOuterQuotes(value) {
+  if (typeof value !== 'string') return '';
+  if (
+    value.length >= 2 &&
+    ((value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'")))
+  ) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
+/** Pure-FS git common dir resolver (HX-002: never spawns git). */
+function resolveGitCommonDir(projectDir) {
+  if (!projectDir) return null;
+  const dotGit = join(projectDir, '.git');
+  if (!existsSync(dotGit)) return null;
+  try {
+    const st = statSync(dotGit);
+    if (st.isDirectory()) return dotGit;
+    if (!st.isFile()) return null;
+    const text = readFileSync(dotGit, 'utf-8');
+    const m = /^gitdir:\s*(.+)$/m.exec(text);
+    if (!m) return null;
+    const rawGitDir = m[1].trim();
+    const gitDir = isAbsolute(rawGitDir) ? rawGitDir : resolve(projectDir, rawGitDir);
+    const commonDirFile = join(gitDir, 'commondir');
+    if (existsSync(commonDirFile)) {
+      const rawCommon = readFileSync(commonDirFile, 'utf-8').trim();
+      if (rawCommon) return isAbsolute(rawCommon) ? rawCommon : resolve(gitDir, rawCommon);
+    }
+    return gitDir;
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts lowercased `owner/repo` from `[remote "origin"]` in git config (pure FS). */
+export function readOriginRepoSlug(projectDir) {
+  const commonDir = resolveGitCommonDir(projectDir);
+  if (!commonDir) return null;
+  const configPath = join(commonDir, 'config');
+  if (!existsSync(configPath)) return null;
+  let text;
+  try {
+    text = readFileSync(configPath, 'utf-8');
+  } catch {
+    return null;
+  }
+  let inOrigin = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    const section = /^\[([^\]]+)\]$/.exec(line);
+    if (section) {
+      inOrigin = /^remote\s+"origin"$/i.test(section[1].trim());
+      continue;
+    }
+    if (!inOrigin) continue;
+    const urlMatch = /^url\s*=\s*(.+)$/i.exec(line);
+    if (!urlMatch) continue;
+    const url = urlMatch[1].trim();
+    const m =
+      /^(?:https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
+        url,
+      );
+    if (m) return m[1].toLowerCase();
+    return null;
+  }
+  return null;
+}
+
+function normalizeRepoSlug(raw) {
+  const cleaned = stripOuterQuotes(raw)
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/^github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  return /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(cleaned) ? cleaned : null;
+}
+
+function extractRepoFlagValue(argsText) {
+  const re = /(?:^|\s)(?:-R|--repo)(?:=|\s+)("[^"]*"|'[^']*'|\S+)/g;
+  let last = null;
+  let m;
+  while ((m = re.exec(argsText))) last = m[1];
+  return last;
+}
+
+function isHelpInvocation(tail) {
+  return /(?:^|\s)(?:--help|-h)(?=\s|$)/.test(tail);
+}
+
+/**
+ * Detects direct `gh pr merge` calls targeting this repository (or an unresolvable target,
+ * fail-closed). Returns `{ matched }` when blocked, else `null`.
+ */
+export function detectDirectGhPrMerge(command, data = {}) {
+  if (typeof command !== 'string' || !command.includes('merge')) return null;
+  const normalized = joinLineContinuations(stripHeredocBodies(command));
+  const projectDir = resolveProjectDir(data);
+  const originSlug = readOriginRepoSlug(projectDir);
+  const baseCwd = data?.cwd || projectDir || '';
+
+  GH_PR_MERGE_RE.lastIndex = 0;
+  let m;
+  while ((m = GH_PR_MERGE_RE.exec(normalized))) {
+    const [fullMatch, cdDirRaw, envCDirRaw, preFlags = '', tail = ''] = m;
+    if (isHelpInvocation(tail)) continue;
+
+    const assignments = collectAssignmentsBefore(normalized, m.index);
+    const dirRaw = envCDirRaw ?? cdDirRaw ?? null;
+    if (dirRaw !== null) {
+      const resolvedDirText = stripOuterQuotes(substituteShellVars(dirRaw, assignments));
+      if (!resolvedDirText.includes('$') && projectDir && baseCwd) {
+        const targetDir = resolve(baseCwd, resolvedDirText);
+        const rootDir = resolve(projectDir);
+        if (targetDir !== rootDir && !targetDir.startsWith(rootDir + sep)) {
+          continue;
+        }
+      }
+    }
+
+    const repoRaw = extractRepoFlagValue(`${preFlags} ${tail}`);
+    if (repoRaw !== null && originSlug) {
+      const resolvedRepoText = stripOuterQuotes(substituteShellVars(repoRaw, assignments));
+      if (!resolvedRepoText.includes('$')) {
+        const slug = normalizeRepoSlug(resolvedRepoText);
+        if (slug && slug !== originSlug) {
+          continue;
+        }
+      }
+    }
+
+    return { matched: fullMatch.replace(/^[;&|\s]+/, '').trim() };
+  }
+  return null;
+}
+
+export function buildDirectGhMergeDenyMessage(matched) {
+  return [
+    '[pre-ship-review-guard] direct `gh pr merge` blocked for this repository.',
+    `  matched: ${String(matched).slice(0, 200)}`,
+    '  Reason: Merging outside `ship-worktree` skips Pre-Ship approval, trust ledger reconciliation,',
+    '  and ship-quality-ledger recording.',
+    '  Fix: ship through the standard path:',
+    '    node .claude/scripts/create-pr/ops.mjs ship-worktree --worktree <literal-path> --title "<title>"',
+  ].join('\n');
+}
+
 /** Returns `{ command, stripped }` for a real ship invocation, else null (not Bash / not ship / --help). */
 function shipInvocationOf(data) {
   if (data?.tool_name !== 'Bash') return null;
@@ -446,6 +610,14 @@ function shipInvocationOf(data) {
  * malformed panel config did exactly that), so any error from here on denies (fail-closed).
  */
 export async function run(data) {
+  let directMerge;
+  try {
+    directMerge = data?.tool_name === 'Bash' ? detectDirectGhPrMerge(data.tool_input?.command || '', data) : null;
+  } catch (e) {
+    return HookOutput.deny(buildGuardErrorDenyMessage(e));
+  }
+  if (directMerge) return HookOutput.deny(buildDirectGhMergeDenyMessage(directMerge.matched));
+
   let invocation;
   try {
     invocation = shipInvocationOf(data);

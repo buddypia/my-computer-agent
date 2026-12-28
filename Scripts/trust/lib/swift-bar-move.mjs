@@ -46,7 +46,6 @@ const TEST_DECL = /@Test\b/g;
 // `ConditionTrait` catches a custom trait that wraps `.enabled(if:)` in another file (INC-005).
 // `TestScoping` / `provideScope` catch a trait that can decide not to run the body at all.
 const DISABLED = /\.disabled\b|\.enabled\s*[({]|\bConditionTrait\b|\bTestScoping\b|\bprovideScope\b|\bwithKnownIssue\b|\bXCTSkip\w*\s*\(/g;
-const EMPTY_ARGS = /\barguments\s*:\s*(?:\[\s*\]|\[\s*:\s*\]|\[[\w.<>, ]+\]\s*\(\s*\)|EmptyCollection\b|Array\s*<[^>]*>\s*\(\s*\))/g;
 // Platform/toolchain conditions are legitimate in tests; anything else can be a switch-off.
 const BENIGN_IF = /^#(?:if|elseif)\s*!?\s*(?:os|canImport|swift|compiler|arch|targetEnvironment|DEBUG\b)/;
 
@@ -230,6 +229,131 @@ export function stripInactiveRegions(code) {
   return out.join('\n');
 }
 
+const EMPTY_COLLECTION_RE = /^(?:\[\s*\]|\[\s*:\s*\]|\[[\w.<>,:\s?]+\]\s*\(\s*\)|EmptyCollection(?:\s*<[^>]*>)?(?:\s*\(\s*\))?|EmptyCollection\b|(?:Array|Set|Dictionary)\s*<[^>]*>\s*\(\s*\))$/;
+const GENERIC_TYPE_BEFORE_ANGLE = /(?:^|[^A-Za-z0-9_])(?:Dictionary|Array|Set|EmptyCollection|Optional|Result)$/;
+
+function findMatchingAngle(s, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '<') depth += 1;
+    else if (ch === '>') {
+      depth -= 1;
+      if (depth === 0) return i;
+    } else if (ch === ';' || (ch === '&' && s[i + 1] === '&') || (ch === '|' && s[i + 1] === '|')) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelArgs(body) {
+  const parts = [];
+  let start = 0;
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let angleEnd = -1;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (i <= angleEnd) continue;
+    if (ch === '(') paren += 1;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '{') brace += 1;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+    else if (ch === '<') {
+      const before = body.slice(0, i).trimEnd();
+      if (GENERIC_TYPE_BEFORE_ANGLE.test(before) || (i > 0 && /[A-Za-z0-9_]/.test(body[i - 1]))) {
+        const end = findMatchingAngle(body, i);
+        if (end !== -1) angleEnd = end;
+      }
+    } else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  const tail = body.slice(start);
+  if (tail.trim() || parts.length > 0) parts.push(tail);
+  return parts;
+}
+
+function stripOuterParens(expr) {
+  let s = String(expr ?? '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let wrapsAll = true;
+    for (let i = 0; i < s.length; i += 1) {
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') depth -= 1;
+      if (depth === 0 && i < s.length - 1) {
+        wrapsAll = false;
+        break;
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function isEmptyCollectionExpr(expr) {
+  const s = stripOuterParens(expr);
+  if (!s) return false;
+  const zipMatch = /^zip\s*\(/.exec(s);
+  if (zipMatch && s.endsWith(')')) {
+    const openIdx = zipMatch[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < s.length; i += 1) {
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') {
+        depth -= 1;
+        if (depth === 0) { closeIdx = i; break; }
+      }
+    }
+    if (closeIdx === s.length - 1) {
+      const inner = s.slice(openIdx + 1, closeIdx);
+      return splitTopLevelArgs(inner).some((arg) => isEmptyCollectionExpr(arg));
+    }
+  }
+  return EMPTY_COLLECTION_RE.test(s);
+}
+
+/**
+ * Counts empty collection arguments passed to `@Test(... arguments: ...)` attributes only,
+ * ignoring unrelated calls such as `BrowserAction(..., arguments: [])`.
+ */
+function countEmptyTestArguments(active) {
+  let count = 0;
+  const attrRe = /@Test\s*\(/g;
+  let m;
+  while ((m = attrRe.exec(active))) {
+    const openIdx = m.index + m[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < active.length; i += 1) {
+      if (active[i] === '(') depth += 1;
+      else if (active[i] === ')') {
+        depth -= 1;
+        if (depth === 0) { closeIdx = i; break; }
+      }
+    }
+    const body = closeIdx === -1 ? active.slice(openIdx + 1) : active.slice(openIdx + 1, closeIdx);
+    const args = splitTopLevelArgs(body);
+    const argStart = args.findIndex((a) => /^\s*arguments\s*:/.test(a));
+    if (argStart === -1) continue;
+    for (let i = argStart; i < args.length; i += 1) {
+      const expr = i === argStart ? args[i].replace(/^\s*arguments\s*:/, '') : args[i];
+      if (isEmptyCollectionExpr(expr)) count += 1;
+    }
+    if (closeIdx === -1) break;
+    attrRe.lastIndex = closeIdx + 1;
+  }
+  return count;
+}
+
 const EMPTY = Object.freeze({ asserts: 0, tests: 0, disabled: 0, emptyArgs: 0, customIf: 0 });
 
 export function measure(text) {
@@ -241,7 +365,13 @@ export function measure(text) {
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => /^#(?:if|elseif)\b/.test(l) && !BENIGN_IF.test(l)).length;
-  return { asserts: count(ASSERT), tests: count(TEST_DECL), disabled: count(DISABLED), emptyArgs: count(EMPTY_ARGS), customIf };
+  return {
+    asserts: count(ASSERT),
+    tests: count(TEST_DECL),
+    disabled: count(DISABLED),
+    emptyArgs: countEmptyTestArguments(active),
+    customIf,
+  };
 }
 
 /**

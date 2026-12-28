@@ -172,3 +172,57 @@ test('a human answer replaces a trust approval, so the ledger can record it as h
   const again = recordAnswer({ worktreeAbs: worktree, branch, stepId: 'approval', value: 'approve', evaluation: done });
   assert.match(again.error, /No steps remaining/);
 });
+
+test('direct gh pr merge targeting this repo is blocked, while help and other repos pass', async () => {
+  const saved = process.env.CLAUDE_PROJECT_DIR;
+  const repoDir = join(root, 'fake-repo');
+  const gitDir = join(repoDir, '.git');
+  mkdirSync(gitDir, { recursive: true });
+  writeFileSync(join(gitDir, 'config'), '[remote "origin"]\n\turl = https://github.com/buddypia/my-computer-agent.git\n');
+  process.env.CLAUDE_PROJECT_DIR = repoDir;
+  const runGuard = async (command, cwd = repoDir) => {
+    const out = await guard({ tool_name: 'Bash', cwd, tool_input: { command } });
+    return out;
+  };
+  const isDenied = (out) => out?.hookSpecificOutput?.permissionDecision === 'deny';
+
+  try {
+    // Blocked invocations targeting this repo (or unresolved target, fail-closed).
+    for (const cmd of [
+      'gh pr merge 91 --squash',
+      'FOO=1 gh pr merge 91',
+      'true && gh pr merge 91',
+      `env -C ${repoDir} gh pr merge 91`,
+      `cd ${join(repoDir, '.worktrees', 'fix', 'a')} && gh pr merge 91`,
+      'gh pr merge 91 -R buddypia/my-computer-agent',
+      'gh pr -R git@github.com:buddypia/my-computer-agent merge 91',
+      'env -C "$REPO" gh pr merge 91',
+      'env -C /tmp/other-repo gh pr merge 10 && gh pr merge 91',
+    ]) {
+      const out = await runGuard(cmd);
+      assert.equal(isDenied(out), true, `expected deny for: ${cmd}, got ${JSON.stringify(out)}`);
+      assert.match(JSON.stringify(out), /ship-worktree/, cmd);
+    }
+
+    // Allowed invocations: help, non-merge, quoted/heredoc data, or explicitly targeting another repo.
+    for (const cmd of [
+      'gh pr merge --help',
+      'gh pr merge 91 -h',
+      'gh pr view 91',
+      'gh pr comment 91 --body "please merge"',
+      'echo "gh pr merge 91"',
+      'cat <<EOF\ngh pr merge 91\nEOF',
+      'env -C /tmp/other-repo gh pr merge 10',
+      'REPO=/tmp/other-repo && env -C "$REPO" gh pr merge 10',
+      'cd /tmp/other-repo && gh pr merge 10',
+      'gh pr merge 10 -R other/repo',
+      'gh pr --repo https://github.com/other/repo.git merge 10 --squash',
+    ]) {
+      const out = await runGuard(cmd);
+      assert.equal(isDenied(out), false, `expected passthrough for: ${cmd}, got ${JSON.stringify(out)}`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+    else process.env.CLAUDE_PROJECT_DIR = saved;
+  }
+});

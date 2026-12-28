@@ -593,9 +593,108 @@ struct BrowserInferenceDecisionCascadeTests {
         #expect(BrowserInference.extractScrollPercent(from: "Scroll halfway") == "50%")
         #expect(BrowserInference.extractScrollPercent(from: "Scroll to 0.25") == "25%")
         #expect(BrowserInference.extractScrollPercent(from: "Scroll to 80%") == "80%")
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to 1000%") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to 250%") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to -50%") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to 12.5%") == nil)
         #expect(BrowserInference.extractScrollPercent(from: "一番下までスクロール") == "100%")
         #expect(BrowserInference.extractScrollPercent(from: "一番上までスクロール") == "0%")
         #expect(BrowserInference.extractScrollPercent(from: "半分までスクロール") == "50%")
+    }
+
+    @Test("multi-span text_span, >48 candidates, step-2 empty/dropdown guards, and CancellationError")
+    func cascadeAdditionalGuards() async throws {
+        let fallbackReply = #"{"action":{"elementId":"0-12","description":"Sign in","method":"click","arguments":[]},"twoStep":false}"#
+
+        // Multi-span text_span selects span_1 directly when confident; escalates when low confidence or none.
+        let multiSpanCalls = CallRecorder()
+        let multiSpanInference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "0-10", method: "fill", textSpan: "span_1", textSpanConf: 0.90)
+        }) { _, user, _ in
+            multiSpanCalls.append(user)
+            return fallbackReply
+        }
+        let multiDecision = try await multiSpanInference.act(
+            instruction: #"Fill "Email" with "alice@example.com""#,
+            outline: loginOutline)
+        #expect(multiDecision.action?.method == .fill)
+        #expect(multiDecision.action?.arguments == ["alice@example.com"])
+        #expect(multiSpanCalls.prompts.isEmpty)
+
+        for (spanChoice, conf) in [("span_1", Float(0.50)), ("none", Float(0.95))] {
+            let calls = CallRecorder()
+            let inf = BrowserInference(decisionClient: MockDecision { _ in
+                answer(element: "0-10", method: "fill", textSpan: spanChoice, textSpanConf: conf)
+            }) { _, user, _ in
+                calls.append(user)
+                return fallbackReply
+            }
+            let decided = try await inf.act(instruction: #"Fill "Email" with "alice@example.com""#, outline: loginOutline)
+            #expect(decided.action?.elementID == "0-12")
+            #expect(calls.prompts.count == 1)
+        }
+
+        // >48 candidates sets isComplete = false so high-confidence none escalates to LLM.
+        let bigOutline = (0..<52).map { "[0-\($0)] button: Action \($0)" }.joined(separator: "\n")
+        let bigCalls = CallRecorder()
+        let bigInference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "none", elementConf: 0.99, method: "none", methodConf: 0.99)
+        }) { _, user, _ in
+            bigCalls.append(user)
+            return fallbackReply
+        }
+        let bigDecision = try await bigInference.act(instruction: "Click Missing", outline: bigOutline)
+        #expect(bigDecision.action?.elementID == "0-12")
+        #expect(bigCalls.prompts.count == 1)
+
+        // Step 2 with only previous.elementID leaves filtered empty and escalates without calling decisionClient.
+        let decisionCalls = CallRecorder()
+        let emptyStep2Calls = CallRecorder()
+        let previous = BrowserAction(method: .click, elementID: "0-13", description: "combobox: Country")
+        let emptyStep2Inference = BrowserInference(decisionClient: MockDecision { _ in
+            decisionCalls.append("called")
+            return answer(element: "0-13", method: "click")
+        }) { _, user, _ in
+            emptyStep2Calls.append(user)
+            return fallbackReply
+        }
+        let emptyStep2Decision = try await emptyStep2Inference.act(
+            instruction: "Select Japan",
+            outline: "[0-13] combobox: Country",
+            secondStepAfter: previous,
+            originalInstruction: "Select Japan")
+        #expect(emptyStep2Decision.action?.elementID == "0-12")
+        #expect(decisionCalls.prompts.isEmpty)
+        #expect(emptyStep2Calls.prompts.count == 1)
+
+        // Step 2 rejects selectOptionFromDropdown (omitted from step-2 methodCriteria) and escalates.
+        let dropdownStep2Calls = CallRecorder()
+        let dropdownStep2Inference = BrowserInference(decisionClient: MockDecision { _ in
+            answer(element: "0-20", method: "selectOptionFromDropdown")
+        }) { _, user, _ in
+            dropdownStep2Calls.append(user)
+            return fallbackReply
+        }
+        let dropdownStep2Decision = try await dropdownStep2Inference.act(
+            instruction: #"Select "Japan""#,
+            outline: "[0-13] combobox: Country\n[0-20] option: Japan",
+            secondStepAfter: previous,
+            originalInstruction: #"Select "Japan""#)
+        #expect(dropdownStep2Decision.action?.elementID == "0-12")
+        #expect(dropdownStep2Calls.prompts.count == 1)
+
+        // CancellationError from decisionClient is rethrown without calling LLM.
+        let cancelCalls = CallRecorder()
+        let cancelInference = BrowserInference(decisionClient: MockDecision { _ in
+            throw CancellationError()
+        }) { _, user, _ in
+            cancelCalls.append(user)
+            return fallbackReply
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelInference.act(instruction: "Click Sign in", outline: loginOutline)
+        }
+        #expect(cancelCalls.prompts.isEmpty)
     }
 
     @Test("BrowserToolkit.makeSession excludes GeminiDecisionClient when non-Gemini is primary")

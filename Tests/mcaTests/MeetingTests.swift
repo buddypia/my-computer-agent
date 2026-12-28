@@ -258,6 +258,82 @@ struct MeetingWordsTests {
         chosen.save(to: defaults)
         #expect(MeetingPreferences.load(from: defaults) == chosen)
     }
+
+    @Test("suggest evaluates the decision gate exactly once via skipDecisionGate")
+    func suggestSkipsDuplicateDecisionGate() async {
+        struct CountingDecision: TypeSafeEvaluating {
+            let count = OSAllocatedUnfairLock(initialState: 0)
+            let shouldReply: Float
+            func evaluate(request: TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse {
+                count.withLock { $0 += 1 }
+                let json = #"{"model":"gemini-decision-2","answers":{"needs_reply":{"type":"noul","noul":\#(shouldReply)},"refers_to_screen":{"type":"noul","noul":0.0}}}"#
+                return try JSONDecoder().decode(TypeSafeClient.EvaluationResponse.self, from: Data(json.utf8))
+            }
+        }
+
+        // Case 1: shouldReply false -> 1 decision call, 0 model requests, 0 cards.
+        let skipBrain = FakeModel()
+        let skipPanel = MeetingPanelModel()
+        let skipDecision = CountingDecision(shouldReply: 0.10)
+        var skipEars: [SpeechInput.Source: (SpeechListener.Event) -> Void] = [:]
+        let skipMeeting = Meeting(
+            model: skipPanel,
+            engine: OperatorEngine(model: skipBrain, provider: "Google Gemini", decisionClient: skipDecision),
+            environment: .init(
+                listen: { source, _, _, onEvent in
+                    skipEars[source] = onEvent
+                    defer { skipEars[source] = nil }
+                    try await Task.sleep(for: .seconds(600))
+                },
+                takePicture: { nil },
+                borrowMicrophone: {}, returnMicrophone: {},
+                report: { _ in }))
+        skipPanel.automation = .questions
+        skipMeeting.begin()
+        for _ in 0..<3000 where skipEars.count < 2 { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(skipEars.count == 2)
+        skipEars[.speakers]?(.began)
+        skipEars[.speakers]?(.hearing("いつ出せますか"))
+        skipEars[.speakers]?(.said("いつ出せますか"))
+        skipEars[.speakers]?(.ended)
+        for _ in 0..<3000 where skipDecision.count.withLock({ $0 }) < 1 { try? await Task.sleep(for: .milliseconds(20)) }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(skipDecision.count.withLock { $0 } == 1)
+        #expect(skipBrain.answers.withLock { $0.requests.isEmpty })
+        #expect(skipPanel.cards.isEmpty)
+        await skipMeeting.abandon()
+
+        // Case 2: shouldReply true -> 1 decision call (not 2, proving skipDecisionGate: true), 1 card.
+        let replyBrain = FakeModel()
+        let replyPanel = MeetingPanelModel()
+        let replyDecision = CountingDecision(shouldReply: 0.90)
+        var replyEars: [SpeechInput.Source: (SpeechListener.Event) -> Void] = [:]
+        let replyMeeting = Meeting(
+            model: replyPanel,
+            engine: OperatorEngine(model: replyBrain, provider: "Google Gemini", decisionClient: replyDecision),
+            environment: .init(
+                listen: { source, _, _, onEvent in
+                    replyEars[source] = onEvent
+                    defer { replyEars[source] = nil }
+                    try await Task.sleep(for: .seconds(600))
+                },
+                takePicture: { nil },
+                borrowMicrophone: {}, returnMicrophone: {},
+                report: { _ in }))
+        replyPanel.automation = .questions
+        replyMeeting.begin()
+        for _ in 0..<3000 where replyEars.count < 2 { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(replyEars.count == 2)
+        replyEars[.speakers]?(.began)
+        replyEars[.speakers]?(.hearing("いつ出せますか"))
+        replyEars[.speakers]?(.said("いつ出せますか"))
+        replyEars[.speakers]?(.ended)
+        for _ in 0..<3000 where replyPanel.cards.first?.isWriting != false { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(replyPanel.cards.count == 1)
+        #expect(replyDecision.count.withLock { $0 } == 1)
+        #expect(replyBrain.answers.withLock { $0.requests.count } == 1)
+        await replyMeeting.abandon()
+    }
 }
 
 @Suite("Operator state")
