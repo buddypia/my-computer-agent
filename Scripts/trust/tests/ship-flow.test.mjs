@@ -180,8 +180,8 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
   mkdirSync(gitDir, { recursive: true });
   writeFileSync(join(gitDir, 'config'), '[remote "origin"]\n\turl = https://github.com/buddypia/my-computer-agent.git\n');
   process.env.CLAUDE_PROJECT_DIR = repoDir;
-  const runGuard = async (command, cwd = repoDir) => {
-    const out = await guard({ tool_name: 'Bash', cwd, tool_input: { command } });
+  const runGuard = async (command, cwd = repoDir, extra = {}) => {
+    const out = await guard({ tool_name: 'Bash', cwd, tool_input: { command }, ...extra });
     return out;
   };
   const isDenied = (out) => out?.hookSpecificOutput?.permissionDecision === 'deny';
@@ -193,16 +193,65 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       'FOO=1 gh pr merge 91',
       'true && gh pr merge 91',
       `env -C ${repoDir} gh pr merge 91`,
+      'env -- gh pr merge 91',
       `cd ${join(repoDir, '.worktrees', 'fix', 'a')} && gh pr merge 91`,
+      `cd ${root} && env -C fake-repo gh pr merge 91`,
+      'cd /tmp/other-repo && gh pr merge 91 -R buddypia/my-computer-agent',
+      'env -C /tmp/other-repo gh pr merge 91 --repo buddypia/my-computer-agent',
+      'cd /tmp/other-repo || gh pr merge 91',
+      'cd /tmp/other-repo | gh pr merge 91',
+      `{ cd ${repoDir}; } && gh pr merge 91`,
+      '(cd /tmp/other-repo && gh pr merge 10) && gh pr merge 91',
+      '(gh pr merge 91)',
+      '{ gh pr merge 91; }',
       'gh pr merge 91 -R buddypia/my-computer-agent',
+      'gh -R buddypia/my-computer-agent pr merge 91',
       'gh pr -R git@github.com:buddypia/my-computer-agent merge 91',
+      'gh pr merge 91 --body "a -R other/repo b"',
+      'gh pr merge 91 --body "see -h for details"',
+      'gh pr merge 91 --body "see --help text"',
+      'gh pr merge 91 # --help',
+      'gh pr merge 91 # -R other/repo',
       'env -C "$REPO" gh pr merge 91',
       'env -C /tmp/other-repo gh pr merge 10 && gh pr merge 91',
     ]) {
-      const out = await runGuard(cmd);
+      const cwd = cmd.startsWith(`cd ${root} &&`) || cmd.startsWith(`{ cd ${repoDir}; }`) ? '/tmp' : repoDir;
+      const out = await runGuard(cmd, cwd);
       assert.equal(isDenied(out), true, `expected deny for: ${cmd}, got ${JSON.stringify(out)}`);
       assert.match(JSON.stringify(out), /ship-worktree/, cmd);
     }
+
+    // Linked worktree (`.git` file + `commondir`) resolves origin slug cleanly.
+    const wtDir = join(root, 'linked-wt');
+    const wtGitDir = join(gitDir, 'worktrees', 'linked-wt');
+    mkdirSync(wtDir, { recursive: true });
+    mkdirSync(wtGitDir, { recursive: true });
+    writeFileSync(join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`);
+    writeFileSync(join(wtGitDir, 'commondir'), '../..\n');
+    process.env.CLAUDE_PROJECT_DIR = wtDir;
+    assert.equal(
+      isDenied(await runGuard('cd /tmp/other-repo && gh pr merge 91 -R buddypia/my-computer-agent', wtDir)),
+      true,
+      'linked worktree must still block -R matching origin',
+    );
+    assert.equal(
+      isDenied(await runGuard('gh pr merge 10 -R other/repo', wtDir)),
+      false,
+      'linked worktree must allow -R targeting another repo',
+    );
+    process.env.CLAUDE_PROJECT_DIR = repoDir;
+
+    // Antigravity `commandCwd` takes precedence over workspace `cwd` for relative `cd`.
+    assert.equal(
+      isDenied(await runGuard('cd sub && gh pr merge 91', '/tmp/other', { commandCwd: repoDir })),
+      true,
+      'commandCwd inside repo must deny relative cd staying inside repo',
+    );
+    assert.equal(
+      isDenied(await runGuard('cd sub && gh pr merge 10', repoDir, { commandCwd: '/tmp/other' })),
+      false,
+      'commandCwd outside repo must allow relative cd staying outside repo',
+    );
 
     // Allowed invocations: help, non-merge, quoted/heredoc data, or explicitly targeting another repo.
     for (const cmd of [
@@ -216,6 +265,7 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       'REPO=/tmp/other-repo && env -C "$REPO" gh pr merge 10',
       'cd /tmp/other-repo && gh pr merge 10',
       'gh pr merge 10 -R other/repo',
+      'gh -R other/repo pr merge 10',
       'gh pr --repo https://github.com/other/repo.git merge 10 --squash',
     ]) {
       const out = await runGuard(cmd);

@@ -14,8 +14,8 @@
  *   - command not matching ops.mjs ship-worktree / ship-feature pattern → passthrough
  *   - Fresh marker (.tmp/pre-ship-review-confirmed-<branch>) within 10 min → passthrough (allow)
  *   - Missing/stale marker → deny + instruct AI on Human Review Panel + user confirmation + marker creation
- *   - error before the command is classified as a ship → passthrough (R-CM-006 Rule 2 fail-open);
- *     error after classification → deny (fail-closed — see run())
+ *   - error inside direct `gh pr merge` detection or after ship classification → deny (fail-closed — see run());
+ *     error during ship classification → passthrough (R-CM-006 Rule 2 fail-open)
  *
  * Marker creation responsibility:
  *   AI presents the full Human Review Panel, completes every step of `pre-ship-steps`
@@ -30,6 +30,8 @@ import {
   output,
   safeHookMainWithProfile,
   resolveProjectDir,
+  withCommandCwd,
+  canonicalizePath,
 } from '../lib/utils.mjs';
 import { HookOutput } from '../lib/hook-output.mjs';
 import {
@@ -430,29 +432,14 @@ export function buildStaleMarkerDenyMessage(branch, ageMin, helperPath) {
   ].join('\n');
 }
 
-// Match direct `gh pr [flags] merge ...` invocations to keep Pre-Ship / trust / quality ledgers in sync.
-const GH_PR_MERGE_RE = new RegExp(
-  CMD_ANCHOR_SRC +
-    '(?:cd\\s+("[^"]*"|\'[^\']*\'|\\S+)\\s*&&\\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|\'[^\']*\'|[^\\s;&|]*)\\s+)*)?' +
-    '(?:env\\s+(?:(?:-C\\s+("[^"]*"|\'[^\']*\'|\\S+)|-u\\s+\\S+|-[a-zA-Z]+|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|\'[^\']*\'|[^\\s;&|]*))\\s+)*)?' +
-    '(?:\\S*\\/)?gh\\s+pr\\s+' +
-    '((?:(?:-R|--repo)(?:=|\\s+)(?:"[^"]*"|\'[^\']*\'|\\S+)\\s+|-[a-zA-Z0-9-]+(?:=(?:"[^"]*"|\'[^\']*\'|\\S*))?\\s+)*)' +
-    'merge(?=\\s|$|[;&|\\n])' +
-    '([^;&|\\n]*)',
-  'g',
-);
-
-function stripOuterQuotes(value) {
-  if (typeof value !== 'string') return '';
-  if (
-    value.length >= 2 &&
-    ((value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'")))
-  ) {
-    return value.slice(1, -1);
-  }
-  return value;
-}
+const GH_MERGE_VALUE_FLAGS = new Set([
+  '-b', '--body',
+  '-F', '--body-file',
+  '-t', '--subject', '--title',
+  '--author-email',
+  '--match-head-commit',
+  '--hostname',
+]);
 
 /** Pure-FS git common dir resolver (HX-002: never spawns git). */
 function resolveGitCommonDir(projectDir) {
@@ -515,7 +502,7 @@ export function readOriginRepoSlug(projectDir) {
 }
 
 function normalizeRepoSlug(raw) {
-  const cleaned = stripOuterQuotes(raw)
+  const cleaned = String(raw ?? '')
     .trim()
     .replace(/^https?:\/\/github\.com\//i, '')
     .replace(/^github\.com\//i, '')
@@ -525,16 +512,171 @@ function normalizeRepoSlug(raw) {
   return /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(cleaned) ? cleaned : null;
 }
 
-function extractRepoFlagValue(argsText) {
-  const re = /(?:^|\s)(?:-R|--repo)(?:=|\s+)("[^"]*"|'[^']*'|\S+)/g;
-  let last = null;
-  let m;
-  while ((m = re.exec(argsText))) last = m[1];
-  return last;
+/**
+ * Quote- and comment-aware shell tokenizer yielding `{ type: 'cmd', tokens }` and
+ * `{ type: 'sep', value }` items (handles quotes, escapes, `#` comments, `;`, `&&`, `||`, `|`,
+ * `&`, newlines, `(`, `)`, `$(`, and standalone `{` / `}`).
+ */
+function tokenizeShellItems(input) {
+  const items = [];
+  let tokens = [];
+  let cur = '';
+  let hasToken = false;
+  let quote = null;
+
+  const flushToken = () => {
+    if (hasToken) {
+      tokens.push(cur);
+      cur = '';
+      hasToken = false;
+    }
+  };
+  const flushCmd = () => {
+    flushToken();
+    if (tokens.length > 0) {
+      items.push({ type: 'cmd', tokens });
+      tokens = [];
+    }
+  };
+  const pushSep = (value) => {
+    flushCmd();
+    items.push({ type: 'sep', value });
+  };
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < input.length) {
+        const next = input[i + 1];
+        if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          cur += next;
+          i += 1;
+          continue;
+        }
+      }
+      if (ch === '"') quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < input.length) {
+      hasToken = true;
+      cur += input[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      hasToken = true;
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && !hasToken) {
+      while (i < input.length && input[i] !== '\n') i += 1;
+      i -= 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      flushToken();
+      continue;
+    }
+    if (ch === '\n' || ch === ';') {
+      pushSep(ch);
+      continue;
+    }
+    if (ch === '&' && input[i + 1] === '&') {
+      pushSep('&&');
+      i += 1;
+      continue;
+    }
+    if (ch === '|' && input[i + 1] === '|') {
+      pushSep('||');
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      pushSep('|');
+      continue;
+    }
+    if (ch === '&') {
+      const prev = cur.length > 0 ? cur[cur.length - 1] : '';
+      const next = input[i + 1] ?? '';
+      if (prev === '>' || prev === '<' || next === '>') {
+        hasToken = true;
+        cur += ch;
+        continue;
+      }
+      pushSep('&');
+      continue;
+    }
+    if (ch === '(') {
+      if (cur.endsWith('$')) {
+        cur = cur.slice(0, -1);
+        if (!cur) hasToken = false;
+      }
+      pushSep('(');
+      continue;
+    }
+    if (ch === ')') {
+      pushSep(')');
+      continue;
+    }
+    if (ch === '{' && !hasToken) {
+      const next = input[i + 1] ?? '';
+      if (next === '' || next === ' ' || next === '\t' || next === '\n' || next === ';') {
+        pushSep('{');
+        continue;
+      }
+    }
+    if (ch === '}' && !hasToken) {
+      const next = input[i + 1] ?? '';
+      if (
+        next === '' ||
+        next === ' ' ||
+        next === '\t' ||
+        next === '\n' ||
+        next === ';' ||
+        next === ')' ||
+        next === '|' ||
+        next === '&'
+      ) {
+        pushSep('}');
+        continue;
+      }
+    }
+    hasToken = true;
+    cur += ch;
+  }
+  flushCmd();
+  return items;
 }
 
-function isHelpInvocation(tail) {
-  return /(?:^|\s)(?:--help|-h)(?=\s|$)/.test(tail);
+function readRepoFlag(tokens, idx) {
+  const tok = tokens[idx];
+  if (tok === '-R' || tok === '--repo') {
+    const val = idx + 1 < tokens.length ? tokens[idx + 1] : '$UNRESOLVED';
+    return { matched: true, value: val, nextIdx: idx + 2 };
+  }
+  if (tok.startsWith('--repo=')) {
+    return { matched: true, value: tok.slice('--repo='.length), nextIdx: idx + 1 };
+  }
+  if (tok.startsWith('-R=')) {
+    return { matched: true, value: tok.slice('-R='.length), nextIdx: idx + 1 };
+  }
+  if (tok.startsWith('-R') && tok.length > 2) {
+    return { matched: true, value: tok.slice(2), nextIdx: idx + 1 };
+  }
+  return { matched: false };
+}
+
+function resolveStaticDir(baseDir, rawDir, assignments) {
+  if (!baseDir || typeof rawDir !== 'string' || !rawDir) return null;
+  const substituted = substituteShellVars(rawDir, assignments);
+  if (substituted.includes('$')) return null;
+  return resolve(baseDir, substituted);
 }
 
 /**
@@ -546,39 +688,190 @@ export function detectDirectGhPrMerge(command, data = {}) {
   const normalized = joinLineContinuations(stripHeredocBodies(command));
   const projectDir = resolveProjectDir(data);
   const originSlug = readOriginRepoSlug(projectDir);
-  const baseCwd = data?.cwd || projectDir || '';
+  const rootDir = projectDir ? canonicalizePath(projectDir) : null;
+  const initialCwd = withCommandCwd(data)?.cwd || projectDir || '';
 
-  GH_PR_MERGE_RE.lastIndex = 0;
-  let m;
-  while ((m = GH_PR_MERGE_RE.exec(normalized))) {
-    const [fullMatch, cdDirRaw, envCDirRaw, preFlags = '', tail = ''] = m;
-    if (isHelpInvocation(tail)) continue;
+  let chainCwd = initialCwd || null;
+  let prevCwdBeforeCd = chainCwd;
+  const cwdStack = [];
+  const assignments = {};
 
-    const assignments = collectAssignmentsBefore(normalized, m.index);
-    const dirRaw = envCDirRaw ?? cdDirRaw ?? null;
-    if (dirRaw !== null) {
-      const resolvedDirText = stripOuterQuotes(substituteShellVars(dirRaw, assignments));
-      if (!resolvedDirText.includes('$') && projectDir && baseCwd) {
-        const targetDir = resolve(baseCwd, resolvedDirText);
-        const rootDir = resolve(projectDir);
-        if (targetDir !== rootDir && !targetDir.startsWith(rootDir + sep)) {
+  for (const item of tokenizeShellItems(normalized)) {
+    if (item.type === 'sep') {
+      if (item.value === '(') {
+        cwdStack.push(chainCwd);
+      } else if (item.value === ')') {
+        if (cwdStack.length > 0) chainCwd = cwdStack.pop();
+      } else if (item.value === '||' || item.value === '|') {
+        // Restore cwd from before a preceding `cd` on `||` or pipeline boundaries (fail-closed).
+        chainCwd = prevCwdBeforeCd;
+      } else if (item.value === ';') {
+        prevCwdBeforeCd = chainCwd;
+      }
+      continue;
+    }
+
+    const { tokens } = item;
+    let idx = 0;
+    const cmdAssignments = { ...assignments };
+    while (idx < tokens.length) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(tokens[idx]);
+      if (!m) break;
+      cmdAssignments[m[1]] = substituteShellVars(m[2], cmdAssignments);
+      idx += 1;
+    }
+    if (idx >= tokens.length) {
+      Object.assign(assignments, cmdAssignments);
+      continue;
+    }
+
+    let effectiveDir = chainCwd;
+    if (tokens[idx] === 'cd') {
+      prevCwdBeforeCd = chainCwd;
+      idx += 1;
+      while (idx < tokens.length && (tokens[idx] === '-L' || tokens[idx] === '-P')) idx += 1;
+      if (tokens[idx] === '--') idx += 1;
+      const target = tokens[idx];
+      if (!target || target === '-') {
+        chainCwd = null;
+      } else {
+        chainCwd = resolveStaticDir(chainCwd, target, cmdAssignments);
+      }
+      continue;
+    }
+
+    // Unwrap leading `env` options (chaining `-C` / `--chdir` onto `chainCwd`).
+    while (idx < tokens.length && (tokens[idx] === 'env' || tokens[idx].endsWith('/env'))) {
+      idx += 1;
+      while (idx < tokens.length) {
+        const tok = tokens[idx];
+        if (tok === '--') {
+          idx += 1;
+          break;
+        }
+        if (tok === '-C' || tok === '--chdir') {
+          const val = idx + 1 < tokens.length ? tokens[idx + 1] : '$UNRESOLVED';
+          effectiveDir = resolveStaticDir(effectiveDir, val, cmdAssignments);
+          idx += 2;
           continue;
         }
+        if (tok.startsWith('--chdir=')) {
+          effectiveDir = resolveStaticDir(effectiveDir, tok.slice('--chdir='.length), cmdAssignments);
+          idx += 1;
+          continue;
+        }
+        if (tok.startsWith('-C') && tok.length > 2) {
+          effectiveDir = resolveStaticDir(effectiveDir, tok.slice(2), cmdAssignments);
+          idx += 1;
+          continue;
+        }
+        if (tok === '-u' || tok === '--unset' || tok === '-S' || tok === '--split-string') {
+          idx += 2;
+          continue;
+        }
+        if (
+          tok.startsWith('--unset=') ||
+          tok.startsWith('--split-string=') ||
+          /^-[i0v]+$/.test(tok) ||
+          tok === '--ignore-environment' ||
+          tok === '--null' ||
+          tok === '--debug'
+        ) {
+          idx += 1;
+          continue;
+        }
+        const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(tok);
+        if (m) {
+          cmdAssignments[m[1]] = substituteShellVars(m[2], cmdAssignments);
+          idx += 1;
+          continue;
+        }
+        break;
       }
     }
 
-    const repoRaw = extractRepoFlagValue(`${preFlags} ${tail}`);
-    if (repoRaw !== null && originSlug) {
-      const resolvedRepoText = stripOuterQuotes(substituteShellVars(repoRaw, assignments));
-      if (!resolvedRepoText.includes('$')) {
+    if (idx >= tokens.length) continue;
+    const bin = tokens[idx];
+    if (!(bin === 'gh' || bin.endsWith('/gh'))) continue;
+    idx += 1;
+
+    let repoRaw = null;
+    let isHelp = false;
+    let foundPr = false;
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      const rf = readRepoFlag(tokens, idx);
+      if (rf.matched) {
+        repoRaw = rf.value;
+        idx = rf.nextIdx;
+        continue;
+      }
+      if (tok === '--hostname') { idx += 2; continue; }
+      if (tok.startsWith('--hostname=')) { idx += 1; continue; }
+      if (tok === '--help' || tok === '-h') { isHelp = true; idx += 1; continue; }
+      if (tok === 'pr') { foundPr = true; idx += 1; break; }
+      if (tok.startsWith('-')) { idx += 1; continue; }
+      break;
+    }
+    if (!foundPr) continue;
+
+    let foundMerge = false;
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      const rf = readRepoFlag(tokens, idx);
+      if (rf.matched) {
+        repoRaw = rf.value;
+        idx = rf.nextIdx;
+        continue;
+      }
+      if (tok === '--hostname') { idx += 2; continue; }
+      if (tok.startsWith('--hostname=')) { idx += 1; continue; }
+      if (tok === '--help' || tok === '-h') { isHelp = true; idx += 1; continue; }
+      if (tok === 'merge') { foundMerge = true; idx += 1; break; }
+      if (tok.startsWith('-')) { idx += 1; continue; }
+      break;
+    }
+    if (!foundMerge) continue;
+
+    for (let j = idx; j < tokens.length; j += 1) {
+      const tok = tokens[j];
+      if (tok === '--') break;
+      const rf = readRepoFlag(tokens, j);
+      if (rf.matched) {
+        repoRaw = rf.value;
+        j = rf.nextIdx - 1;
+        continue;
+      }
+      if (GH_MERGE_VALUE_FLAGS.has(tok)) {
+        j += 1;
+        continue;
+      }
+      if (tok === '--help' || tok === '-h') {
+        isHelp = true;
+      }
+    }
+    if (isHelp) continue;
+
+    // `-R` / `--repo` overrides cwd (`cd` / `env -C`), so check it first.
+    if (repoRaw !== null) {
+      const resolvedRepoText = substituteShellVars(repoRaw, cmdAssignments);
+      if (originSlug && !resolvedRepoText.includes('$')) {
         const slug = normalizeRepoSlug(resolvedRepoText);
         if (slug && slug !== originSlug) {
           continue;
         }
       }
+      return { matched: tokens.join(' ') };
     }
 
-    return { matched: fullMatch.replace(/^[;&|\s]+/, '').trim() };
+    if (effectiveDir && rootDir) {
+      const targetDir = canonicalizePath(effectiveDir);
+      if (targetDir !== rootDir && !targetDir.startsWith(rootDir + sep)) {
+        continue;
+      }
+    }
+
+    return { matched: tokens.join(' ') };
   }
   return null;
 }
@@ -604,10 +897,12 @@ function shipInvocationOf(data) {
 }
 
 /**
- * Fail-open only *before* classification: a hook that cannot even tell whether the command is a
- * ship must not block unrelated Bash. Once it is known to be a ship invocation, an exception means
- * the approval check did not run — passing it through would ship with no approval marker (a
- * malformed panel config did exactly that), so any error from here on denies (fail-closed).
+ * Errors inside `detectDirectGhPrMerge` also fail closed (`deny`) because the fast `'merge'`
+ * substring exit keeps unrelated Bash commands untouched. Otherwise, fail-open only *before*
+ * ship classification: a hook that cannot even tell whether the command is a ship must not block
+ * unrelated Bash. Once it is known to be a ship invocation, an exception means the approval check
+ * did not run — passing it through would ship with no approval marker (a malformed panel config
+ * did exactly that), so any error from here on denies (fail-closed).
  */
 export async function run(data) {
   let directMerge;

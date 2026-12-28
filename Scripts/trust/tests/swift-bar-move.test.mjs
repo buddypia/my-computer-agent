@@ -121,11 +121,19 @@ test('empty @Test(arguments:) variants are flagged while non-empty nested arrays
     '@Test("label", .tags(.x), arguments: [])',
     '@Test(\n  "label",\n  arguments: [\n  ]\n)',
     '@Test(arguments: [1, 2], [])',
+    '@Test(arguments: a<b, [], c>d)',
+    '@Test(arguments: 1<2, [], 3>4)',
     '@Test(arguments: zip([1, 2], []))',
     '@Test(arguments: [:])',
     '@Test(arguments: [String: Int]())',
+    '@Test(arguments: [String: [Int]]())',
+    '@Test(arguments: [[Int]]())',
     '@Test(arguments: Dictionary<String, Int>())',
+    '@Test(arguments: Dictionary<String, Array<Int>>())',
+    '@Test(arguments: Array<Array<Int>>())',
     '@Test(arguments: Set<Int>())',
+    '@Test(arguments: Set<Set<Int>>())',
+    '@Test(arguments: EmptyCollection<Array<Int>>())',
   ]) {
     const after = `${attr} func a(x: Int) { #expect(x > 0) }`;
     assert.ok(signals(before, after, 'Tests/X/A.swift').includes(SWIFT_BAR_MOVE.EMPTY_ARGUMENTS), attr);

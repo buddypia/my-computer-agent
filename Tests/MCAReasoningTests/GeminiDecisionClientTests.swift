@@ -142,8 +142,13 @@ struct GeminiDecisionClientTests {
         #expect(SystemOneBackend.geminiDecisionClient(
             apiKey: "g",
             environment: ["MCA_EMBEDDING_GEMMA_URL": "http://127.0.0.1:8765/v1/evaluate"]) == nil)
-        // Empty MCA_EMBEDDING_GEMMA_URL is treated as unset everywhere.
+        // Empty/whitespace MCA_EMBEDDING_GEMMA_URL is treated as unset everywhere and does not shadow EG2_URL.
         #expect(!EmbeddingGemmaClient(environment: ["MCA_EMBEDDING_GEMMA_URL": ""]).isConfigured)
+        #expect(EmbeddingGemmaClient(environment: [
+            "MCA_EMBEDDING_GEMMA_URL": "   ",
+            "EG2_URL": "http://127.0.0.1:41234",
+        ]).endpoint == URL(string: "http://127.0.0.1:41234/v1/evaluate"))
+        #expect(EmbeddingGemmaClient(environment: ["MCA_SYSTEM_ONE": " embeddinggemma "]).isConfigured)
         #expect(SystemOneBackend.geminiDecisionClient(
             apiKey: "g",
             environment: ["MCA_EMBEDDING_GEMMA_URL": ""]) is GeminiDecisionClient)

@@ -594,6 +594,7 @@ struct BrowserInferenceDecisionCascadeTests {
         #expect(BrowserInference.extractScrollPercent(from: "Scroll to 0.25") == "25%")
         #expect(BrowserInference.extractScrollPercent(from: "Scroll to 80%") == "80%")
         #expect(BrowserInference.extractScrollPercent(from: "Scroll to 1000%") == nil)
+        #expect(BrowserInference.extractScrollPercent(from: "Scroll to 1000% or 50%") == "50%")
         #expect(BrowserInference.extractScrollPercent(from: "Scroll to 250%") == nil)
         #expect(BrowserInference.extractScrollPercent(from: "Scroll to -50%") == nil)
         #expect(BrowserInference.extractScrollPercent(from: "Scroll to 12.5%") == nil)

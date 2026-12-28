@@ -58,10 +58,13 @@ public struct EmbeddingGemmaClient: Sendable, TypeSafeEvaluating {
         self.environment = environment
         self.transport = transport
 
+        let rawEnvUrl = [environment["MCA_EMBEDDING_GEMMA_URL"], environment["EG2_URL"]]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
         let resolvedUrl: URL
         if let endpoint {
             resolvedUrl = endpoint
-        } else if let envUrl = environment["MCA_EMBEDDING_GEMMA_URL"] ?? environment["EG2_URL"], let url = URL(string: envUrl) {
+        } else if let envUrl = rawEnvUrl, let url = URL(string: envUrl) {
             var comp = URLComponents(url: url, resolvingAgainstBaseURL: true)
             if comp?.path.isEmpty == true || comp?.path == "/" {
                 comp?.path = "/v1/evaluate"
@@ -94,7 +97,7 @@ public struct EmbeddingGemmaClient: Sendable, TypeSafeEvaluating {
         // it as a request for this backend would move triage onto it unasked.
         if let url = environment["MCA_EMBEDDING_GEMMA_URL"],
            !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        if let backend = environment["MCA_SYSTEM_ONE"]?.lowercased() {
+        if let backend = environment["MCA_SYSTEM_ONE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             return backend == "embeddinggemma" || backend == "embeddinggemma2" || backend == "gemma" || backend == "local"
         }
         return false

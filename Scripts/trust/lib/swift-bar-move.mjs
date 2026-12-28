@@ -229,8 +229,8 @@ export function stripInactiveRegions(code) {
   return out.join('\n');
 }
 
-const EMPTY_COLLECTION_RE = /^(?:\[\s*\]|\[\s*:\s*\]|\[[\w.<>,:\s?]+\]\s*\(\s*\)|EmptyCollection(?:\s*<[^>]*>)?(?:\s*\(\s*\))?|EmptyCollection\b|(?:Array|Set|Dictionary)\s*<[^>]*>\s*\(\s*\))$/;
 const GENERIC_TYPE_BEFORE_ANGLE = /(?:^|[^A-Za-z0-9_])(?:Dictionary|Array|Set|EmptyCollection|Optional|Result)$/;
+const EMPTY_GENERIC_TYPE_RE = /^(EmptyCollection|Array|Set|Dictionary)(?!\w)(?:\s*(<))?/;
 
 function findMatchingAngle(s, openIdx) {
   let depth = 0;
@@ -242,6 +242,19 @@ function findMatchingAngle(s, openIdx) {
       if (depth === 0) return i;
     } else if (ch === ';' || (ch === '&' && s[i + 1] === '&') || (ch === '|' && s[i + 1] === '|')) {
       return -1;
+    }
+  }
+  return -1;
+}
+
+function findMatchingBracket(s, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return i;
     }
   }
   return -1;
@@ -265,9 +278,9 @@ function splitTopLevelArgs(body) {
     else if (ch === '}') brace = Math.max(0, brace - 1);
     else if (ch === '<') {
       const before = body.slice(0, i).trimEnd();
-      if (GENERIC_TYPE_BEFORE_ANGLE.test(before) || (i > 0 && /[A-Za-z0-9_]/.test(body[i - 1]))) {
+      if (GENERIC_TYPE_BEFORE_ANGLE.test(before)) {
         const end = findMatchingAngle(body, i);
-        if (end !== -1) angleEnd = end;
+        if (end !== -1 && /^\s*[.(]/.test(body.slice(end + 1))) angleEnd = end;
       }
     } else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
       parts.push(body.slice(start, i));
@@ -298,6 +311,31 @@ function stripOuterParens(expr) {
   return s;
 }
 
+function isEmptyBracketOrGenericExpr(s) {
+  if (/^\[\s*:?\s*\]$/.test(s)) return true;
+  if (s.startsWith('[')) {
+    const closeIdx = findMatchingBracket(s, 0);
+    if (closeIdx === -1) return false;
+    const inner = s.slice(1, closeIdx);
+    const rest = s.slice(closeIdx + 1).trim();
+    return /^\(\s*\)$/.test(rest) && /^[\w.<>,:\s?[\]&]+$/.test(inner) && !/\[\s*\]/.test(inner);
+  }
+  const m = EMPTY_GENERIC_TYPE_RE.exec(s);
+  if (!m) return false;
+  const typeName = m[1];
+  const hasAngle = Boolean(m[2]);
+  if (typeName === 'EmptyCollection' && !hasAngle) {
+    const rest = s.slice(typeName.length).trim();
+    return rest === '' || /^\(\s*\)$/.test(rest);
+  }
+  if (!hasAngle) return false;
+  const ltIdx = m[0].length - 1;
+  const closeIdx = findMatchingAngle(s, ltIdx);
+  if (closeIdx === -1) return false;
+  const rest = s.slice(closeIdx + 1).trim();
+  return typeName === 'EmptyCollection' ? (rest === '' || /^\(\s*\)$/.test(rest)) : /^\(\s*\)$/.test(rest);
+}
+
 function isEmptyCollectionExpr(expr) {
   const s = stripOuterParens(expr);
   if (!s) return false;
@@ -318,7 +356,7 @@ function isEmptyCollectionExpr(expr) {
       return splitTopLevelArgs(inner).some((arg) => isEmptyCollectionExpr(arg));
     }
   }
-  return EMPTY_COLLECTION_RE.test(s);
+  return isEmptyBracketOrGenericExpr(s);
 }
 
 /**
