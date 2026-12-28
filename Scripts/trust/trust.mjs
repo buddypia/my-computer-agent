@@ -298,6 +298,61 @@ function gh(wt, args) {
   return execFileSync('gh', args, { cwd: wt, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
 }
 
+const PR_URL_RE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/;
+const EVENT_CHECK_SUITE = 'com.github.pull_request.check_suite.status.changed.v1';
+
+/**
+ * Wait for CI run `runId` on `branch` / `head`: return immediately if already completed; otherwise
+ * prefer `gh event listen` on an open PR whose headRefOid matches `head`, falling back to
+ * `gh run watch` when no open PR exists or event streaming is unavailable. Exported for tests.
+ */
+export function waitForCiRun(runId, {
+  initialStatus = null,
+  prUrl = null,
+  timeoutMs = CI_WAIT_TIMEOUT_MS,
+  readStatus,
+  subscribe,
+  listen,
+  unsubscribe,
+  watchFallback,
+  now = Date.now,
+}) {
+  if (initialStatus === 'completed') return 'completed';
+  const deadline = now() + timeoutMs;
+  let subId = null;
+  let useEvents = PR_URL_RE.test(prUrl ?? '');
+  try {
+    if (useEvents) {
+      try {
+        subId = String(subscribe(prUrl) || '').trim() || null;
+        if (!subId) useEvents = false;
+      } catch {
+        useEvents = false;
+      }
+    }
+    if (useEvents && subId) {
+      for (;;) {
+        const status = readStatus();
+        if (status === 'completed') return 'completed';
+        const remainingMs = deadline - now();
+        if (remainingMs <= 0) return status;
+        const stepSec = Math.max(1, Math.min(60, Math.ceil(remainingMs / 1000)));
+        const rc = listen(subId, stepSec);
+        if (rc !== 0 && rc !== 8) {
+          useEvents = false;
+          break;
+        }
+      }
+    }
+    watchFallback();
+    return readStatus();
+  } finally {
+    if (subId) {
+      try { unsubscribe(subId); } catch { /* best-effort cleanup */ }
+    }
+  }
+}
+
 /** Waits for the CI run on `head` (after a push it takes a moment to be registered) and reads its report. */
 function ciEvidence(wt, branch, expected) {
   const fail = (detail) => CI_EVIDENCE.map((id) => ({ id, ok: false, detail }));
@@ -305,15 +360,37 @@ function ciEvidence(wt, branch, expected) {
   if (remote !== expected.head) return fail(`HEAD が origin/${branch} に push されていない（先に git push -u origin ${branch}）`);
 
   let runId = null;
+  let initialStatus = null;
   for (const deadline = Date.now() + CI_FIND_TIMEOUT_MS; !runId && Date.now() < deadline; ) {
-    const runs = JSON.parse(gh(wt, ['run', 'list', '--workflow', CI_WORKFLOW, '--commit', expected.head, '--branch', branch, '--event', 'push', '--json', 'databaseId', '--limit', '1']));
+    const runs = JSON.parse(gh(wt, ['run', 'list', '--workflow', CI_WORKFLOW, '--commit', expected.head, '--branch', branch, '--event', 'push', '--json', 'databaseId,status', '--limit', '1']));
     runId = runs[0]?.databaseId ?? null;
+    initialStatus = runs[0]?.status ?? null;
     if (!runId) spawnSync('sleep', ['10']);
   }
   if (!runId) return fail(`${expected.head.slice(0, 7)} の CI run が見つからない`);
 
+  let prUrl = null;
+  if (initialStatus !== 'completed') {
+    try {
+      const prs = JSON.parse(gh(wt, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,headRefOid', '--limit', '1']));
+      if (prs[0]?.headRefOid === expected.head && PR_URL_RE.test(prs[0]?.url ?? '')) {
+        prUrl = prs[0].url;
+      }
+    } catch {
+      /* fall back to gh run watch */
+    }
+  }
+
   // A failing run still uploads its report: the evidence lines say *what* failed.
-  spawnSync('gh', ['run', 'watch', String(runId), '--interval', '30'], { cwd: wt, stdio: 'ignore', timeout: CI_WAIT_TIMEOUT_MS });
+  waitForCiRun(runId, {
+    initialStatus,
+    prUrl,
+    readStatus: () => JSON.parse(gh(wt, ['run', 'view', String(runId), '--json', 'status'])).status,
+    subscribe: (url) => gh(wt, ['event', 'subscription', 'create', '--resource', url, '--event', EVENT_CHECK_SUITE, '--json', 'id', '--jq', '.id']),
+    listen: (subId, stepSec) => spawnSync('gh', ['event', 'listen', '--subscription', subId, '--count', '1', '--timeout', `${stepSec}s`], { cwd: wt, stdio: 'ignore', timeout: (stepSec + 30) * 1000 }).status,
+    unsubscribe: (subId) => { spawnSync('gh', ['event', 'subscription', 'delete', subId], { cwd: wt, stdio: 'ignore', timeout: 30_000 }); },
+    watchFallback: () => { spawnSync('gh', ['run', 'watch', String(runId), '--interval', '30'], { cwd: wt, stdio: 'ignore', timeout: CI_WAIT_TIMEOUT_MS }); },
+  });
   const run = JSON.parse(gh(wt, ['run', 'view', String(runId), '--json', 'status,headSha,headBranch,event,workflowName']));
   if (run.status !== 'completed') return fail(`CI run ${runId} が終わっていない (${run.status})`);
   if (run.headSha !== expected.head || run.headBranch !== branch || run.event !== 'push') {

@@ -30,7 +30,7 @@
  *   cmdFinalize releases it upon completion.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { basename, join, resolve, dirname, isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -844,6 +844,39 @@ export function checksVerdict(rollup, required = []) {
   return { state: pending ? 'pending' : 'passed', failed };
 }
 
+const PR_URL_RE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/;
+const EVENT_CHECK_SUITE_AND_HEAD = 'com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.head.changed.v1';
+
+function createPrEventWaiter(prUrl, events, { ghFn = gh } = {}) {
+  if (!PR_URL_RE.test(prUrl ?? '')) return null;
+  let subId = null;
+  try {
+    subId = String(ghFn([
+      'event', 'subscription', 'create', '--resource', prUrl,
+      '--event', events, '--json', 'id', '--jq', '.id',
+    ]) || '').trim();
+  } catch {
+    return null;
+  }
+  if (!subId) return null;
+  return {
+    wait(stepSec) {
+      const res = spawnSync('gh', [
+        'event', 'listen', '--subscription', subId,
+        '--count', '1', '--timeout', `${stepSec}s`,
+      ], { encoding: 'utf8', stdio: ['ignore', 'ignore', 'ignore'], timeout: (stepSec + 30) * 1000 });
+      return res.status;
+    },
+    close() {
+      try {
+        ghFn(['event', 'subscription', 'delete', subId]);
+      } catch {
+        /* best-effort cleanup */
+      }
+    },
+  };
+}
+
 /**
  * Waits for the PR's CI to finish and pass. mergeStateStatus cannot be this signal: with no required
  * checks (branch protection is unavailable on a free private repo) it reads CLEAN before a check is
@@ -853,19 +886,60 @@ export function checksVerdict(rollup, required = []) {
  * The rollup only counts while GitHub's PR head is `headSha`: right after a push it can still
  * describe the previous head, whose green checks say nothing about the tree being merged.
  */
-export function waitChecks(prNumber, repo, headSha, { ghFn = gh, sleepFn = null, required = [] } = {}) {
-  let waited = 0;
-  for (;;) {
+export function waitChecks(prNumber, repo, headSha, {
+  ghFn = gh, sleepFn = null, eventWaiterFn = null, nowFn = Date.now, required = [],
+} = {}) {
+  const readVerdict = () => {
     const pr = JSON.parse(ghFn([
       'pr', 'view', String(prNumber), '--repo', repo, '--json', 'headRefOid,statusCheckRollup',
     ]) || '{}');
-    const verdict = pr.headRefOid === headSha ? checksVerdict(pr.statusCheckRollup, required) : { state: 'pending' };
-    if (verdict.state === 'passed') return { passed: true, state: 'CHECKS_PASSED' };
-    if (verdict.state === 'failed') return { passed: false, state: `CHECKS_FAILED: ${verdict.failed.join(', ')}` };
-    if (waited >= CHECKS_TIMEOUT_MS) return { passed: false, state: 'CHECKS_TIMEOUT' };
-    if (sleepFn) sleepFn(MERGEABLE_POLL_MS);
-    else execFileSync('sleep', [String(MERGEABLE_POLL_MS / 1000)]);
-    waited += MERGEABLE_POLL_MS;
+    return pr.headRefOid === headSha ? checksVerdict(pr.statusCheckRollup, required) : { state: 'pending' };
+  };
+
+  // Preserve exact deterministic loop when a test injects sleepFn without an eventWaiterFn.
+  if (sleepFn && !eventWaiterFn) {
+    let waited = 0;
+    for (;;) {
+      const verdict = readVerdict();
+      if (verdict.state === 'passed') return { passed: true, state: 'CHECKS_PASSED' };
+      if (verdict.state === 'failed') return { passed: false, state: `CHECKS_FAILED: ${verdict.failed.join(', ')}` };
+      if (waited >= CHECKS_TIMEOUT_MS) return { passed: false, state: 'CHECKS_TIMEOUT' };
+      sleepFn(MERGEABLE_POLL_MS);
+      waited += MERGEABLE_POLL_MS;
+    }
+  }
+
+  let verdict = readVerdict();
+  if (verdict.state === 'passed') return { passed: true, state: 'CHECKS_PASSED' };
+  if (verdict.state === 'failed') return { passed: false, state: `CHECKS_FAILED: ${verdict.failed.join(', ')}` };
+
+  const deadline = nowFn() + CHECKS_TIMEOUT_MS;
+  const prUrl = `https://github.com/${repo}/pull/${prNumber}`;
+  const waiter = (eventWaiterFn ?? ((u, e) => createPrEventWaiter(u, e, { ghFn })))(prUrl, EVENT_CHECK_SUITE_AND_HEAD);
+  let useEvents = Boolean(waiter);
+  const fallSleep = sleepFn ?? ((ms) => execFileSync('sleep', [String(ms / 1000)]));
+  try {
+    for (;;) {
+      const remainingMs = deadline - nowFn();
+      if (remainingMs <= 0) return { passed: false, state: 'CHECKS_TIMEOUT' };
+      if (useEvents) {
+        const stepSec = Math.max(1, Math.min(60, Math.ceil(remainingMs / 1000)));
+        const status = waiter.wait(stepSec);
+        if (status !== 0 && status !== 8) {
+          useEvents = false;
+          fallSleep(Math.min(MERGEABLE_POLL_MS, remainingMs));
+        }
+      } else {
+        fallSleep(Math.min(MERGEABLE_POLL_MS, remainingMs));
+      }
+      verdict = readVerdict();
+      if (verdict.state === 'passed') return { passed: true, state: 'CHECKS_PASSED' };
+      if (verdict.state === 'failed') return { passed: false, state: `CHECKS_FAILED: ${verdict.failed.join(', ')}` };
+    }
+  } finally {
+    if (waiter) {
+      try { waiter.close(); } catch { /* best-effort cleanup */ }
+    }
   }
 }
 
