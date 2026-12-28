@@ -221,6 +221,23 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       '>/dev/null gh pr merge 91',
       '2>&1 gh pr merge 91',
       'echo `gh pr merge 91`',
+      'echo "$(gh pr merge 91)"',
+      'X="$(gh pr merge 91)"',
+      'echo "$(cd /tmp/other-repo && gh pr merge 91 -R buddypia/my-computer-agent)"',
+      'echo "`echo hi` $(gh pr merge 91)"',
+      "echo \"$(bash -c 'gh pr merge 91')\"",
+      'cd /tmp && cd ~/dev/buddypia/my-computer-agent && gh pr merge 91',
+      'env -C ~/dev/buddypia/my-computer-agent gh pr merge 91',
+      `cd /tmp/other-repo && command cd ${repoDir} && gh pr merge 91`,
+      `cd /tmp/other-repo && builtin cd ${repoDir} && gh pr merge 91`,
+      `cd /tmp/other-repo && eval "cd ${repoDir}" && gh pr merge 91`,
+      'env -iS "gh pr merge 91"',
+      `env -iC ${repoDir} gh pr merge 91`,
+      'env -C /tmp/other-repo -S "GH_REPO=buddypia/my-computer-agent" gh pr merge 91',
+      'CMD="gh pr merge 91"; eval "$CMD"',
+      'timeout 10 gh pr merge 91',
+      'sudo gh pr merge 91',
+      'nice -n 5 gh pr merge 91',
       'bash -c "gh pr merge 91"',
       'eval "gh pr merge 91"',
       `cd /tmp/other-repo && pushd ${repoDir} && gh pr merge 91`,
@@ -276,6 +293,16 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       'linked worktree must allow -R targeting another repo',
     );
     process.env.CLAUDE_PROJECT_DIR = repoDir;
+    assert.equal(
+      isDenied(await runGuard(`cd ${wtDir} && gh pr merge 91`, repoDir)),
+      true,
+      'main checkout must still protect external linked worktree via cd',
+    );
+    assert.equal(
+      isDenied(await runGuard(`env -C ${wtDir} gh pr merge 91`, repoDir)),
+      true,
+      'main checkout must still protect external linked worktree via env -C',
+    );
 
     // Antigravity `commandCwd` takes precedence over workspace `cwd` for relative `cd`.
     assert.equal(
@@ -296,9 +323,11 @@ test('direct gh pr merge targeting this repo is blocked, while help and other re
       'gh pr view 91',
       'gh pr comment 91 --body "please merge"',
       'echo "gh pr merge 91"',
+      'echo "$(echo ok)"',
       'cat <<EOF\ngh pr merge 91\nEOF',
       'env -C /tmp/other-repo gh pr merge 10',
       'env -C=/tmp/other-repo gh pr merge 10',
+      'env -iC /tmp/other-repo gh pr merge 10',
       'REPO=/tmp/other-repo && env -C "$REPO" gh pr merge 10',
       'cd /tmp/other-repo && gh pr merge 10',
       'cd /tmp/other-repo && GH_REPO=buddypia/my-computer-agent gh pr merge 10 -R other/repo',

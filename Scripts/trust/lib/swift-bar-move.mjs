@@ -331,18 +331,26 @@ function isEmptyInitCall(rest) {
   if (closeIdx !== callRest.length - 1) return false;
   const inner = callRest.slice(1, closeIdx).trim();
   if (inner === '') return true;
-  if (/^dictionaryLiteral\s*:\s*$/.test(inner)) return true;
-  if (/^repeating\s*:[^,]+,\s*count\s*:\s*0$/.test(inner)) return true;
+  if (/^(?:dictionaryLiteral|arrayLiteral)\s*:\s*$/.test(inner)) return true;
+  if (/^minimumCapacity\s*:\s*[^,]+$/.test(inner)) return true;
+  const ukwv = /^uniqueKeysWithValues\s*:\s*(.+)$/.exec(inner);
+  if (ukwv && isEmptyCollectionExpr(ukwv[1])) return true;
+  const args = splitTopLevelArgs(inner);
+  if (args.length === 2 && /^\s*repeating\s*:/.test(args[0]) && /^\s*count\s*:\s*0\s*$/.test(args[1])) {
+    return true;
+  }
   return isEmptyCollectionExpr(inner);
 }
 
 function isEmptyBracketOrGenericExpr(expr) {
   let s = expr;
   if (/^\[\s*:?\s*\]$/.test(s)) return true;
-  if (s.startsWith('(')) {
+  while (s.startsWith('(')) {
     const pClose = findMatchingParen(s, 0);
     if (pClose > 0 && pClose < s.length - 1) {
       s = s.slice(1, pClose).trim() + s.slice(pClose + 1);
+    } else {
+      break;
     }
   }
   if (s.startsWith('[')) {
@@ -379,7 +387,7 @@ function isEmptyBracketOrGenericExpr(expr) {
 function isEmptyCollectionExpr(expr) {
   const s = stripOuterParens(expr);
   if (!s) return false;
-  const zipMatch = /^zip\s*\(/.exec(s);
+  const zipMatch = /^(?:Swift\s*\.\s*)?zip\s*\(/.exec(s);
   if (zipMatch && s.endsWith(')')) {
     const openIdx = zipMatch[0].length - 1;
     let depth = 0;

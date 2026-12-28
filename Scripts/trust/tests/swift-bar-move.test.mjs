@@ -155,6 +155,13 @@ test('empty @Test(arguments:) variants are flagged while non-empty nested arrays
     '@Test(arguments: [(Int, String)]())',
     '@Test(arguments: [() -> Void]())',
     '@Test(arguments: ([Int])())',
+    '@Test(arguments: (([Int]))())',
+    '@Test(arguments: [Int](repeating: (1, 2), count: 0))',
+    '@Test(arguments: Array<Int>(arrayLiteral:))',
+    '@Test(arguments: Set<Int>(arrayLiteral:))',
+    '@Test(arguments: Dictionary<String, Int>(minimumCapacity: 10))',
+    '@Test(arguments: Dictionary<String, Int>(uniqueKeysWithValues: []))',
+    '@Test(arguments: Swift.zip([1, 2], []))',
   ]) {
     const after = `${attr} func a(x: Int) { #expect(x > 0) }`;
     assert.ok(signals(before, after, 'Tests/X/A.swift').includes(SWIFT_BAR_MOVE.EMPTY_ARGUMENTS), attr);

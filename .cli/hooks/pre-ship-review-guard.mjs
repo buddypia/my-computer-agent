@@ -492,7 +492,7 @@ export function readOriginRepoSlug(projectDir) {
     if (!urlMatch) continue;
     const url = urlMatch[1].trim();
     const m =
-      /^(?:https?:\/\/(?:[^@\s/]+@)?github\.com(?::\d+)?\/|ssh:\/\/(?:[^@\s/]+@)?github\.com(?::\d+)?\/|git@github\.com(?:-[^:\s]+)?:)([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
+      /^(?:https?:\/\/(?:[^@\s/]+@)?github\.com(?::\d+)?\/|ssh:\/\/(?:[^@\s/]+@)?(?:ssh\.)?github\.com(?::\d+)?\/|git@github\.com(?:-[^:\s]+)?:)([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(
         url,
       );
     if (m) return m[1].toLowerCase();
@@ -525,15 +525,15 @@ function tokenizeShellItems(input) {
   let hasToken = false;
   let hadSingleQuote = false;
   let quote = null;
-  const btQuoteStack = [];
+  const cmdSubstStack = [];
 
   const flushToken = () => {
     if (hasToken) {
       tokens.push({ value: cur, hadSingleQuote });
-      cur = '';
-      hasToken = false;
-      hadSingleQuote = false;
     }
+    cur = '';
+    hasToken = false;
+    hadSingleQuote = false;
   };
   const flushCmd = () => {
     flushToken();
@@ -551,26 +551,34 @@ function tokenizeShellItems(input) {
     const ch = input[i];
     if (quote === "'") {
       if (ch === "'") quote = null;
-      else cur += ch;
+      else { hasToken = true; cur += ch; }
       continue;
     }
     if (quote === '"') {
       if (ch === '\\' && i + 1 < input.length) {
         const next = input[i + 1];
         if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          hasToken = true;
           cur += next;
           i += 1;
           continue;
         }
       }
+      if (ch === '$' && input[i + 1] === '(') {
+        cmdSubstStack.push({ kind: 'dollar', savedQuote: '"', parenDepth: 1 });
+        quote = null;
+        pushSep('(');
+        i += 1;
+        continue;
+      }
       if (ch === '`') {
-        btQuoteStack.push('"');
+        cmdSubstStack.push({ kind: 'bt', savedQuote: '"', parenDepth: 0 });
         quote = null;
         pushSep('`');
         continue;
       }
       if (ch === '"') quote = null;
-      else cur += ch;
+      else { hasToken = true; cur += ch; }
       continue;
     }
     if (ch === '\\' && i + 1 < input.length) {
@@ -587,7 +595,9 @@ function tokenizeShellItems(input) {
     }
     if (ch === '`') {
       pushSep('`');
-      if (btQuoteStack.length > 0) quote = btQuoteStack.pop();
+      if (cmdSubstStack.length > 0 && cmdSubstStack[cmdSubstStack.length - 1].kind === 'bt') {
+        quote = cmdSubstStack.pop().savedQuote;
+      }
       continue;
     }
     if (ch === '#' && !hasToken) {
@@ -629,6 +639,9 @@ function tokenizeShellItems(input) {
       continue;
     }
     if (ch === '(') {
+      if (cmdSubstStack.length > 0 && cmdSubstStack[cmdSubstStack.length - 1].kind === 'dollar') {
+        cmdSubstStack[cmdSubstStack.length - 1].parenDepth += 1;
+      }
       if (cur.endsWith('$')) {
         cur = cur.slice(0, -1);
         if (!cur) hasToken = false;
@@ -638,6 +651,13 @@ function tokenizeShellItems(input) {
     }
     if (ch === ')') {
       pushSep(')');
+      if (cmdSubstStack.length > 0 && cmdSubstStack[cmdSubstStack.length - 1].kind === 'dollar') {
+        const top = cmdSubstStack[cmdSubstStack.length - 1];
+        top.parenDepth -= 1;
+        if (top.parenDepth === 0) {
+          quote = cmdSubstStack.pop().savedQuote;
+        }
+      }
       continue;
     }
     if (ch === '{' && !hasToken) {
@@ -706,9 +726,23 @@ function readRepoFlag(tokens, idx) {
 function resolveStaticDir(baseDir, tok, assignments) {
   if (!tok) return null;
   const substituted = resolveTokenValue(tok, assignments);
-  if (!substituted || substituted.includes('$')) return null;
+  if (!substituted || substituted.includes('$') || substituted.startsWith('~')) return null;
   if (isAbsolute(substituted)) return resolve(substituted);
   return baseDir ? resolve(baseDir, substituted) : null;
+}
+
+function findGitCommonDirUpward(dir) {
+  if (!dir) return null;
+  let cur = canonicalizePath(dir);
+  for (;;) {
+    if (existsSync(join(cur, '.git'))) {
+      const common = resolveGitCommonDir(cur);
+      return common ? canonicalizePath(common) : null;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
 }
 
 function getProtectedRoots(projectDir) {
@@ -725,10 +759,16 @@ function getProtectedRoots(projectDir) {
   return [...roots];
 }
 
-function isOutsideProtectedRoots(dir, protectedRoots) {
+function isOutsideProtectedRoots(dir, protectedRoots, projectCommonDir = null) {
   if (!dir || protectedRoots.length === 0) return false;
   const targetDir = canonicalizePath(dir);
-  return protectedRoots.every((root) => targetDir !== root && !targetDir.startsWith(root + sep));
+  if (!protectedRoots.every((root) => targetDir !== root && !targetDir.startsWith(root + sep))) {
+    return false;
+  }
+  if (projectCommonDir && findGitCommonDirUpward(targetDir) === projectCommonDir) {
+    return false;
+  }
+  return true;
 }
 
 function cmdBaseName(raw) {
@@ -738,7 +778,7 @@ function cmdBaseName(raw) {
 
 function detectInCommand(normalized, ctx, depth = 0) {
   if (depth > 3) return { matched: normalized.slice(0, 200) };
-  const { originSlug, protectedRoots } = ctx;
+  const { originSlug, protectedRoots, projectCommonDir } = ctx;
   let chainCwd = ctx.initialCwd || null;
   let prevSep = 'start';
   let cdInChain = false;
@@ -900,8 +940,62 @@ function detectInCommand(normalized, ctx, depth = 0) {
         unwrapped = true;
         continue;
       }
+      if (tokVal === 'builtin') {
+        idx += 1;
+        if (idx < tokens.length && tokens[idx].value === '--') idx += 1;
+        unwrapped = true;
+        continue;
+      }
+      if (tokVal === 'nice' || base === 'nice') {
+        idx += 1;
+        while (idx < tokens.length) {
+          const fl = tokens[idx].value;
+          if (fl === '--') { idx += 1; break; }
+          if (fl === '-n' || fl === '--adjustment') { idx += 2; continue; }
+          if (fl.startsWith('--adjustment=') || /^-\d+$/.test(fl)) { idx += 1; continue; }
+          break;
+        }
+        unwrapped = true;
+        continue;
+      }
+      if (tokVal === 'timeout' || base === 'timeout') {
+        idx += 1;
+        while (idx < tokens.length && tokens[idx].value.startsWith('-')) {
+          const fl = tokens[idx].value;
+          if (fl === '--') { idx += 1; break; }
+          if (fl === '-k' || fl === '-s' || fl === '--kill-after' || fl === '--signal') { idx += 2; continue; }
+          idx += 1;
+        }
+        if (idx < tokens.length) idx += 1; // duration argument
+        unwrapped = true;
+        continue;
+      }
+      if (tokVal === 'sudo' || base === 'sudo') {
+        idx += 1;
+        while (idx < tokens.length && tokens[idx].value.startsWith('-')) {
+          const fl = tokens[idx].value;
+          if (fl === '--') { idx += 1; break; }
+          if (fl === '-u' || fl === '-g' || fl === '-C' || fl === '-p' || fl === '-r' || fl === '-t' || fl === '-h') {
+            idx += 2;
+            continue;
+          }
+          idx += 1;
+        }
+        unwrapped = true;
+        continue;
+      }
       if (base === 'env') {
         idx += 1;
+        const scanSplitPayload = (payload) => {
+          if (/\bGH_REPO\b/.test(payload)) cmdGhRepo = true;
+          if (/(?:^|\s)(?:-C|--chdir)\b/.test(payload)) effectiveDir = null;
+          return detectInCommand(payload, {
+            ...ctx,
+            initialCwd: effectiveDir,
+            assignments: cmdAssignments,
+            hasGhRepo: hasGhRepo || cmdGhRepo,
+          }, depth + 1);
+        };
         while (idx < tokens.length) {
           const t = tokens[idx];
           const v = t.value;
@@ -917,16 +1011,6 @@ function detectInCommand(normalized, ctx, depth = 0) {
             idx += 1;
             continue;
           }
-          if (v.startsWith('-C=')) {
-            effectiveDir = resolveStaticDir(effectiveDir, { value: v.slice(3), hadSingleQuote: t.hadSingleQuote }, cmdAssignments);
-            idx += 1;
-            continue;
-          }
-          if (v.startsWith('-C') && v.length > 2) {
-            effectiveDir = resolveStaticDir(effectiveDir, { value: v.slice(2), hadSingleQuote: t.hadSingleQuote }, cmdAssignments);
-            idx += 1;
-            continue;
-          }
           if (v === '-u' || v === '--unset') {
             if (idx + 1 < tokens.length) delete cmdAssignments[tokens[idx + 1].value];
             idx += 2;
@@ -937,39 +1021,69 @@ function detectInCommand(normalized, ctx, depth = 0) {
             idx += 1;
             continue;
           }
-          if (v.startsWith('-u') && v.length > 2) {
-            delete cmdAssignments[v.slice(2)];
-            idx += 1;
-            continue;
-          }
-          if (v === '-S' || v === '--split-string' || v.startsWith('--split-string=') || (v.startsWith('-S') && v.length > 2)) {
+          if (v === '-S' || v === '--split-string' || v.startsWith('--split-string=')) {
             let payload = '';
             if (v === '-S' || v === '--split-string') {
               payload = idx + 1 < tokens.length ? tokens[idx + 1].value : '';
               idx += 2;
-            } else if (v.startsWith('--split-string=')) {
+            } else {
               payload = v.slice('--split-string='.length);
               idx += 1;
-            } else {
-              payload = v.slice(2);
-              idx += 1;
             }
-            const sub = detectInCommand(payload, {
-              ...ctx,
-              initialCwd: effectiveDir,
-              assignments: cmdAssignments,
-              hasGhRepo: hasGhRepo || cmdGhRepo,
-            }, depth + 1);
+            const sub = scanSplitPayload(payload);
             if (sub) return sub;
             continue;
           }
-          if (v === '-i' || v === '--ignore-environment') {
+          if (v === '--ignore-environment') {
             for (const k of Object.keys(cmdAssignments)) delete cmdAssignments[k];
             idx += 1;
             continue;
           }
-          if (/^-[i0v]+$/.test(v) || v === '--null' || v === '--debug') {
+          if (v === '--null' || v === '--debug') {
             idx += 1;
+            continue;
+          }
+          if (v.startsWith('-') && !v.startsWith('--') && v.length > 1) {
+            let consumedNext = false;
+            for (let ci = 1; ci < v.length; ci += 1) {
+              const ch = v[ci];
+              if (ch === 'i') {
+                for (const k of Object.keys(cmdAssignments)) delete cmdAssignments[k];
+              } else if (ch === '0' || ch === 'v') {
+                // no-op
+              } else if (ch === 'C') {
+                const rest = v.slice(ci + 1).replace(/^=/, '');
+                if (rest) {
+                  effectiveDir = resolveStaticDir(effectiveDir, { value: rest, hadSingleQuote: t.hadSingleQuote }, cmdAssignments);
+                } else {
+                  const dirTok = idx + 1 < tokens.length ? tokens[idx + 1] : null;
+                  effectiveDir = resolveStaticDir(effectiveDir, dirTok, cmdAssignments);
+                  consumedNext = true;
+                }
+                break;
+              } else if (ch === 'u') {
+                const rest = v.slice(ci + 1).replace(/^=/, '');
+                if (rest) {
+                  delete cmdAssignments[rest];
+                } else if (idx + 1 < tokens.length) {
+                  delete cmdAssignments[tokens[idx + 1].value];
+                  consumedNext = true;
+                }
+                break;
+              } else if (ch === 'S') {
+                const rest = v.slice(ci + 1).replace(/^=/, '');
+                const payload = rest || (idx + 1 < tokens.length ? tokens[idx + 1].value : '');
+                if (!rest) consumedNext = true;
+                const sub = scanSplitPayload(payload);
+                if (sub) return sub;
+                break;
+              } else {
+                // Unknown short flag: fail closed on cwd assumptions.
+                effectiveDir = null;
+                break;
+              }
+            }
+            idx += consumedNext ? 2 : 1;
             continue;
           }
           const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(v);
@@ -980,6 +1094,7 @@ function detectInCommand(normalized, ctx, depth = 0) {
             continue;
           }
           if (v.startsWith('-')) {
+            effectiveDir = null;
             idx += 1;
             continue;
           }
@@ -989,7 +1104,7 @@ function detectInCommand(normalized, ctx, depth = 0) {
         continue;
       }
       if (tokVal === 'eval') {
-        const script = tokens.slice(idx + 1).map((t) => t.value).join(' ');
+        const script = tokens.slice(idx + 1).map((t) => resolveTokenValue(t, cmdAssignments)).join(' ');
         const sub = detectInCommand(script, {
           ...ctx,
           initialCwd: effectiveDir,
@@ -997,6 +1112,9 @@ function detectInCommand(normalized, ctx, depth = 0) {
           hasGhRepo: hasGhRepo || cmdGhRepo,
         }, depth + 1);
         if (sub) return sub;
+        chainCwd = null;
+        cdInChain = true;
+        if (/\bGH_REPO\b/.test(script)) hasGhRepo = true;
         idx = tokens.length;
         break;
       }
@@ -1013,7 +1131,8 @@ function detectInCommand(normalized, ctx, depth = 0) {
           }
         }
         if (sawDashC && j < tokens.length) {
-          const sub = detectInCommand(tokens[j].value, {
+          const script = resolveTokenValue(tokens[j], cmdAssignments);
+          const sub = detectInCommand(script, {
             ...ctx,
             initialCwd: effectiveDir,
             assignments: cmdAssignments,
@@ -1027,7 +1146,13 @@ function detectInCommand(normalized, ctx, depth = 0) {
     }
 
     if (idx >= tokens.length) continue;
-    if (cmdBaseName(tokens[idx].value) !== 'gh') continue;
+    const resolvedLead = tokens[idx].value;
+    if (resolvedLead === 'cd' || resolvedLead === 'pushd' || resolvedLead === 'popd' || resolvedLead === 'source' || resolvedLead === '.') {
+      chainCwd = null;
+      cdInChain = true;
+      continue;
+    }
+    if (cmdBaseName(resolvedLead) !== 'gh') continue;
     idx += 1;
 
     let repoTok = null;
@@ -1105,7 +1230,7 @@ function detectInCommand(normalized, ctx, depth = 0) {
     }
 
     // Precedence 3: allow only when `effectiveDir` is provably outside every protected root.
-    if (isOutsideProtectedRoots(effectiveDir, protectedRoots)) {
+    if (isOutsideProtectedRoots(effectiveDir, protectedRoots, projectCommonDir)) {
       continue;
     }
 
@@ -1124,10 +1249,13 @@ export function detectDirectGhPrMerge(command, data = {}) {
   const projectDir = resolveProjectDir(data);
   const originSlug = readOriginRepoSlug(projectDir);
   const protectedRoots = getProtectedRoots(projectDir);
+  const rawCommon = resolveGitCommonDir(projectDir);
+  const projectCommonDir = rawCommon ? canonicalizePath(rawCommon) : null;
   const initialCwd = withCommandCwd(data)?.cwd || projectDir || null;
   return detectInCommand(normalized, {
     originSlug,
     protectedRoots,
+    projectCommonDir,
     initialCwd,
     assignments: {},
     hasGhRepo: false,
