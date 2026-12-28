@@ -15,7 +15,7 @@ import { checkIncidents } from '../lib/incidents.mjs';
 import { breakerState, summarize } from '../lib/ledger.mjs';
 import { validateReview } from '../lib/review.mjs';
 import { normalizeApproval } from '../../../.cli/lib/approval-vocabulary.mjs';
-import { ciEvidenceFromReport, diffIdOf, humanAnswer, isEntryPoint, readRun, recordTrustApproval } from '../trust.mjs';
+import { ciEvidenceFromReport, diffIdOf, humanAnswer, isEntryPoint, readRun, recordTrustApproval, waitForCiRun } from '../trust.mjs';
 
 const policy = JSON.parse(readFileSync(new URL('../../../data/trust/policy.json', import.meta.url), 'utf-8'));
 const file = (path, loc = 10, lines = {}) => ({ path, added: loc, removed: 0, ...lines });
@@ -521,6 +521,89 @@ test('ship merges only after the PR checks finished and passed (PRs #5, #9-#17 m
   assert.equal(waitChecks(1, 'o/r', 'h', bad.opts).passed, false);
   assert.equal(bad.calls.n, 1, 'a failed check stops the wait at once');
   assert.deepEqual(waitChecks(1, 'o/r', 'h', replay(at('h', [])).opts), { passed: false, state: 'CHECKS_TIMEOUT' });
+
+  // Event-driven wait: wakes on check_suite event, retries timeout exit 8, closes subscription.
+  const evSeq = [at('h', []), at('h', [run('gitleaks', 'Secret Scan', '', 'x', 'QUEUED')]), at('h', rerun)];
+  let evCalls = 0;
+  let evClosed = false;
+  const evListen = [8, 0];
+  let evClock = 0;
+  const evResult = waitChecks(12, 'o/r', 'h', {
+    ghFn: () => JSON.stringify(evSeq[Math.min(evCalls++, evSeq.length - 1)]),
+    nowFn: () => evClock,
+    eventWaiterFn: (url, events) => {
+      assert.equal(url, 'https://github.com/o/r/pull/12');
+      assert.match(events, /check_suite\.status\.changed\.v1/);
+      return {
+        wait: (stepSec) => { assert.ok(stepSec >= 1 && stepSec <= 60); evClock += 5_000; return evListen.shift(); },
+        close: () => { evClosed = true; },
+      };
+    },
+  });
+  assert.deepEqual(evResult, { passed: true, state: 'CHECKS_PASSED' });
+  assert.equal(evClosed, true);
+
+  // Event failure falls back to sleepFn and still closes subscription.
+  let fbCalls = 0;
+  let fbSlept = 0;
+  let fbClosed = false;
+  const fbResult = waitChecks(13, 'o/r', 'h', {
+    ghFn: () => JSON.stringify(++fbCalls >= 3 ? at('h', rerun) : at('h', [])),
+    sleepFn: (ms) => { fbSlept += 1; evClock += ms; },
+    nowFn: () => evClock,
+    eventWaiterFn: () => ({ wait: () => 1, close: () => { fbClosed = true; } }),
+  });
+  assert.deepEqual(fbResult, { passed: true, state: 'CHECKS_PASSED' });
+  assert.equal(fbSlept, 2);
+  assert.equal(fbClosed, true);
+});
+
+test('waitForCiRun skips wait when completed, uses event listen on open PR, and falls back otherwise', () => {
+  let watched = 0;
+  let subbed = 0;
+  assert.equal(waitForCiRun(1, {
+    initialStatus: 'completed',
+    prUrl: 'https://github.com/o/r/pull/1',
+    readStatus: () => 'completed',
+    subscribe: () => { subbed += 1; return 's'; },
+    listen: () => 0,
+    unsubscribe: () => {},
+    watchFallback: () => { watched += 1; },
+  }), 'completed');
+  assert.equal(subbed, 0);
+  assert.equal(watched, 0);
+
+  const statuses = ['in_progress', 'completed'];
+  const rcs = [8];
+  let deleted = null;
+  let clock = 0;
+  assert.equal(waitForCiRun(2, {
+    initialStatus: 'in_progress',
+    prUrl: 'https://github.com/o/r/pull/2',
+    readStatus: () => statuses.shift() ?? 'completed',
+    subscribe: () => 'sub_2',
+    listen: () => { clock += 1_000; return rcs.shift() ?? 0; },
+    unsubscribe: (id) => { deleted = id; },
+    watchFallback: () => { watched += 1; },
+    now: () => clock,
+  }), 'completed');
+  assert.equal(deleted, 'sub_2');
+  assert.equal(watched, 0);
+
+  // Fallback when event listen fails.
+  let fbWatched = 0;
+  let fbDeleted = null;
+  assert.equal(waitForCiRun(3, {
+    initialStatus: 'in_progress',
+    prUrl: 'https://github.com/o/r/pull/3',
+    readStatus: () => (fbWatched > 0 ? 'completed' : 'in_progress'),
+    subscribe: () => 'sub_3',
+    listen: () => 1,
+    unsubscribe: (id) => { fbDeleted = id; },
+    watchFallback: () => { fbWatched += 1; },
+  }), 'completed');
+  assert.equal(fbWatched, 1);
+  assert.equal(fbDeleted, 'sub_3');
 });
 
 // ------------------------------------------------------------------ CI evidence (--ci)
