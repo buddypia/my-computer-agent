@@ -2,17 +2,15 @@
  * Scripts/harness/check.mjs and the two hooks built on the same rules, against scratch harness trees.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { ALWAYS_ON_MAX, EXPERIENCE_REL, HINTS_REL, checkHarness } from '../check.mjs';
 
-// Imported without this flag, a hook runs its standalone entry and waits on stdin.
-globalThis.__HOOK_ORCHESTRATOR__ = true;
 const { readsHeldout } = await import('../../../.cli/hooks/heldout-guard.mjs');
 const { findRoot, isHarnessPath, run: lintRun } = await import('../../../.cli/hooks/harness-lint-guard.mjs');
 const { loadHints, matchHints, run: hintRun } = await import('../../../.cli/hooks/error-hint.mjs');
@@ -161,7 +159,7 @@ test('heldout-guard denies reading the heldout split and allows scoring and stag
 test('harness-lint-guard blocks an edit that leaves the harness invalid, and ignores other files', async () => {
   assert.equal(isHarnessPath('AGENTS.md'), true);
   assert.equal(isHarnessPath('.agents/skills/x/SKILL.md'), true);
-  for (const rel of ['.claude/agents/scout.md', '.cli/hooks/error-hints.json', 'data/harness/experience.json']) {
+  for (const rel of ['.claude/agents/scout.md', '.cli/hooks/error-hints.json', '.cli/hooks/sample-guard.mjs', 'data/harness/experience.json']) {
     assert.equal(isHarnessPath(rel), true, rel);
   }
   assert.equal(isHarnessPath('Sources/A.swift'), false);
@@ -170,6 +168,11 @@ test('harness-lint-guard blocks an edit that leaves the harness invalid, and ign
   execFileSync('git', ['-C', root, 'init', '-q']);
   const edit = (rel) => lintRun({ tool_name: 'Write', tool_input: { file_path: join(root, rel) }, cwd: root });
   assert.deepEqual(await edit('AGENTS.md'), {});
+  write(root, '.cli/hooks/bad-guard.mjs', 'if (!globalThis.__HOOK_ORCHESTRATOR__) { safeHookMain(async () => readStdin()); }\n');
+  const badHook = await edit('.cli/hooks/bad-guard.mjs');
+  assert.equal(badHook.decision, 'block');
+  assert.match(badHook.reason, /isDirectInvocation/);
+  rmSync(join(root, '.cli/hooks/bad-guard.mjs'));
   write(root, '.agents/skills/beta/SKILL.md', skill('beta'));
   const r = await edit('.agents/skills/beta/SKILL.md');
   assert.equal(r.decision, 'block');
@@ -308,6 +311,114 @@ test('--base reports the always-on character delta against a git ref', () => {
   write(root, 'AGENTS.md', `${readFileSync(join(root, 'AGENTS.md'), 'utf8')}12345`);
   assert.equal(checkHarness(root, { base: 'HEAD' }).census.always_on_char_delta, 5);
   assert.match(checkHarness(root, { base: 'HEAD~1' }).errors.join('\n'), /could not be read at that ref/);
+});
+
+test('checkHookEntrypoints rejects unguarded stdin/hook entrypoints and allows guarded or helper-only hooks', () => {
+  const cases = [
+    { name: 'bare-safeHookMain', src: 'safeHookMain(async () => readStdin());\n', ok: false },
+    { name: 'bare-orchestrator-guard', src: 'if (!globalThis.__HOOK_ORCHESTRATOR__) { safeHookMain(async () => readStdin()); }\n', ok: false },
+    { name: 'comment-only-direct-guard', src: '// if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url))\n/* isDirectInvocation(import.meta.url) */\nsafeHookMain(async () => readStdin());\n', ok: false },
+    { name: 'mixed-guarded-and-bare', src: 'if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)) { safeHookMain(async () => {}); }\nif (!globalThis.__HOOK_ORCHESTRATOR__) { readStdin(); }\n', ok: false },
+    { name: 'guarded', src: 'if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)) { safeHookMain(async () => readStdin()); }\n', ok: true },
+    { name: 'helper-only', src: 'export const helper = (x) => x + 1;\n', ok: true },
+    { name: 'empty', src: '', ok: true },
+  ];
+  for (const c of cases) {
+    const root = tree();
+    write(root, '.cli/hooks/candidate.mjs', c.src);
+    const errs = errors(root);
+    if (c.ok) assert.deepEqual(errs, [], c.name);
+    else assert.match(errs.join('\n'), /candidate\.mjs.*isDirectInvocation/, c.name);
+  }
+});
+
+test('importing any .cli/hooks/*.mjs with stdin left open exits 0 without hanging', async () => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const hooksDir = join(repo, '.cli/hooks');
+  const hookFiles = readdirSync(hooksDir)
+    .filter((f) => f.endsWith('.mjs'))
+    .sort();
+  assert.ok(hookFiles.length > 0);
+
+  for (const file of hookFiles) {
+    const hookUrl = pathToFileURL(join(hooksDir, file)).href;
+    await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ['--input-type=module', '-e', 'await import(process.env.HOOK_URL)'],
+        {
+          env: { ...process.env, HOOK_URL: hookUrl },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        },
+      );
+      let stderr = '';
+      let settled = false;
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.kill('SIGKILL');
+        try { child.stdin.destroy(); } catch { /* ignore */ }
+        reject(new Error(`importing .cli/hooks/${file} hung with open stdin`));
+      }, 5_000);
+      timer.unref();
+      child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { child.stdin.destroy(); } catch { /* ignore */ }
+        reject(err);
+      });
+      child.on('close', (code, signal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { child.stdin.end(); } catch { /* ignore */ }
+        if (code !== 0) {
+          reject(new Error(`importing .cli/hooks/${file} exited ${code} (signal=${signal}): ${stderr}`));
+          return;
+        }
+        resolve();
+      });
+    });
+  }
+});
+
+test('direct execution of a guarded hook still reads stdin and outputs valid JSON', async () => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const hookPath = join(repo, '.cli/hooks/error-hint.mjs');
+  const { stdout, code, signal } = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [hookPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    let settled = false;
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGKILL');
+      reject(new Error('direct execution of error-hint.mjs timed out'));
+    }, 5_000);
+    timer.unref();
+    child.on('error', (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (exitCode, exitSignal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(new Error(`unexpected stderr: ${err}`));
+      else resolve({ stdout: out, code: exitCode, signal: exitSignal });
+    });
+    child.stdin.end('{}');
+  });
+  assert.equal(code, 0);
+  assert.equal(signal, null);
+  assert.deepEqual(JSON.parse(stdout.trim()), {});
 });
 
 test('this repository\'s harness passes its own check', () => {

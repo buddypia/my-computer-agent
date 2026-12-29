@@ -29,6 +29,7 @@ import {
   readStdin,
   output,
   safeHookMainWithProfile,
+  isDirectInvocation,
   resolveProjectDir,
   withCommandCwd,
   canonicalizePath,
@@ -1369,7 +1370,7 @@ function evaluateShipInvocation(data, { command, stripped }) {
   );
 }
 
-if (!globalThis.__HOOK_ORCHESTRATOR__) {
+if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)) {
   safeHookMainWithProfile('pre-ship-review-guard', async () => {
     const data = await readStdin();
     return output(await run(data));

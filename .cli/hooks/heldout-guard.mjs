@@ -20,7 +20,7 @@
  */
 
 import { HookOutput } from '../lib/hook-output.mjs';
-import { readStdin, output, safeHookMain } from '../lib/utils.mjs';
+import { readStdin, output, safeHookMain, isDirectInvocation } from '../lib/utils.mjs';
 
 const H = HookOutput.forPreToolUse();
 
@@ -61,7 +61,7 @@ export async function run(data) {
   }
 }
 
-if (!globalThis.__HOOK_ORCHESTRATOR__) {
+if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)) {
   safeHookMain(async () => {
     const data = await readStdin();
     return output(await run(data));

@@ -29,6 +29,7 @@ import {
   readStdin,
   output,
   safeHookMainWithProfile,
+  isDirectInvocation,
   safeGit,
   safeReadJson,
   resolveProjectDir,
@@ -354,7 +355,7 @@ export async function run(data) {
 }
 
 // Standalone fallback (when called directly via settings.json)
-if (!globalThis.__HOOK_ORCHESTRATOR__) {
+if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)) {
   safeHookMainWithProfile('worktree-policy-guard', async () => {
     const data = await readStdin();
     return output(await run(data));
