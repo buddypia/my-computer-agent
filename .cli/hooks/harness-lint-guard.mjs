@@ -4,7 +4,8 @@
  * harness-lint-guard.mjs — PostToolUse Edit/Write Hook (CLI-agnostic)
  *
  * Right after an edit to the agent harness — `AGENTS.md`, `CLAUDE.md`, `.agents/skills/**`, `.claude/agents/**`,
- * a hooks file (`.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`), the error-hint table or the
+ * a hooks file (`.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json`), any file under `.cli/hooks/`
+ * (including `.cli/hooks/*.mjs` and `error-hints.json`), or the
  * experience ledger (`data/harness/experience.json`) — runs `Scripts/harness/check.mjs`
  * against the repository the file lives in, and blocks with the problems when it fails.
  *
@@ -21,7 +22,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { HookOutput } from '../lib/hook-output.mjs';
-import { readStdin, output, safeHookMain } from '../lib/utils.mjs';
+import { readStdin, output, safeHookMain, isDirectInvocation } from '../lib/utils.mjs';
 import { extractApplyPatchFilePaths } from '../lib/apply-patch-paths.mjs';
 import { checkHarness } from '../../Scripts/harness/check.mjs';
 
@@ -35,7 +36,7 @@ export function isHarnessPath(rel) {
     rel === '.claude/settings.json' ||
     rel === '.codex/hooks.json' ||
     rel === '.agents/hooks.json' ||
-    rel === '.cli/hooks/error-hints.json' ||
+    rel.startsWith('.cli/hooks/') ||
     rel === 'data/harness/experience.json' ||
     rel.startsWith('.claude/agents/') ||
     rel.startsWith('.agents/skills/') ||
@@ -102,7 +103,7 @@ export async function run(data) {
   }
 }
 
-if (!globalThis.__HOOK_ORCHESTRATOR__) {
+if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)) {
   safeHookMain(async () => {
     const data = await readStdin();
     return output(await run(data));

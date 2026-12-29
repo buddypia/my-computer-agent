@@ -9,6 +9,8 @@
 //     trigger line naming `.agents/skills/<name>/SKILL.md`, a `description:`, and no `name:` that differs
 //     from its directory (it overrides the directory and the trigger stops matching).
 //   - a hooks file that is malformed never fires rather than erroring, so its shape is checked here.
+//   - every `.cli/hooks/*.mjs` that invokes `readStdin`/`safeHookMain*`/`process.stdin` must guard its
+//     standalone entrypoint with `isDirectInvocation(import.meta.url)`, or importing it hangs on open stdin.
 //   - every script AGENTS.md, a skill or a hook invokes must exist.
 //   - a subagent (.claude/agents/*.md) without `name:` and `description:` is never registered.
 //   - the same instruction in AGENTS.md and a skill dilutes both ("do not restate what the harness already
@@ -345,11 +347,38 @@ function alwaysOnAt(root, ref) {
   }
 }
 
+const HOOK_STDIN_ENTRYPOINT_RE = /\b(?:safeHookMainWithProfile|safeHookMain|readStdin)\s*\(|\bprocess\.stdin\b/;
+const HOOK_DIRECT_GUARD_RE = /\bif\s*\([^;{]*\bisDirectInvocation\s*\(\s*import\.meta\.url\s*\)/;
+const BARE_ORCHESTRATOR_GUARD_RE = /\bif\s*\(\s*!globalThis\.__HOOK_ORCHESTRATOR__\s*\)/;
+
+function stripJsComments(src) {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+}
+
+function checkHookEntrypoints(root, errs) {
+  const dir = join(root, '.cli/hooks');
+  if (!existsSync(dir)) return;
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith('.mjs'))
+    .sort();
+  for (const f of files) {
+    const code = stripJsComments(readFileSync(join(dir, f), 'utf8'));
+    if (!HOOK_STDIN_ENTRYPOINT_RE.test(code)) continue;
+    if (!HOOK_DIRECT_GUARD_RE.test(code) || BARE_ORCHESTRATOR_GUARD_RE.test(code)) {
+      errs.push(
+        `.cli/hooks/${f} invokes stdin/hook entrypoint without guarding with \`isDirectInvocation(import.meta.url)\`; ` +
+          'importing it hangs on open stdin — wrap standalone main in `if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url))`',
+      );
+    }
+  }
+}
+
 export function checkHarness(root, { base } = {}) {
   const errs = [];
   const body = checkAlwaysOn(root, errs);
   const skills = checkSkills(root, body, errs);
   const { commands, files } = checkHooks(root, errs);
+  checkHookEntrypoints(root, errs);
   const skillSources = skills.map((n) => {
     const rel = `.agents/skills/${n}/SKILL.md`;
     return [rel, readFileSync(join(root, rel), 'utf8')];

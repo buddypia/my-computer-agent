@@ -150,6 +150,33 @@
         }
       ],
       "lesson": null
+    },
+    {
+      "id": "HX-007",
+      "at": "2026-12-29",
+      "change": "fix/hook-import-hang-guard",
+      "edits": [
+        {
+          "component": ".cli/hooks/",
+          "change": "isDirectInvocation(import.meta.url) が抜けていた残り 7 個の hook（pre-ship-review-guard.mjs、heldout-guard.mjs、error-hint.mjs、harness-lint-guard.mjs、worktree-policy-guard.mjs、worktree-owner-tracker.mjs、worktree-session-owner-guard.mjs）の単独起動分岐を `!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)` でガードした",
+          "observed": "PR #93 で pre-ship-review-guard.mjs の import により open stdin 待ちの 13h+ ハングが 3 件（親 task-331・R3 task-20・R4 task-27）発生していたが、修正後は全 9 個の .cli/hooks/*.mjs が open-stdin 子プロセス import テストで exit 0 終了し、error-hint.mjs の直接実行も {} を返す",
+          "verdict": "helped"
+        },
+        {
+          "component": "Scripts/harness/check.mjs",
+          "change": "checkHookEntrypoints の静的検査を追加し、harness-lint-guard.mjs の isHarnessPath を `.cli/hooks/` 全体に広げ、check.test.mjs に open-stdin 実プロセス import 回帰テストを足した",
+          "observed": "単体・lint テストで無ガード hook を検出してブロックするが、今後の PR での再発防止効果は後続セッションで未観測",
+          "verdict": "confounded"
+        }
+      ],
+      "lesson": {
+        "cue": "CLI hook を追加・変更し、単独起動用の stdin 読み込みエントリポイントを持たせるとき",
+        "lesson": ".cli/hooks/ 配下で readStdin・safeHookMain・safeHookMainWithProfile・process.stdin を呼ぶ hook は、必ず `!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)` で単独起動分岐をガードし、stdin を開いたままの子プロセス import テストでハングしないことを確かめる",
+        "evidence": [
+          1
+        ],
+        "confidence": "high（2026-09-18 の commit-guard/destructive-git-guard と 2026-12-29 PR #93 の 3 件のハング、および全 9 hook の実プロセス回帰テストが支える）"
+      }
     }
   ]
 }

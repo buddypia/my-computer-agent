@@ -17,7 +17,7 @@
 
 import { readFileSync } from 'node:fs';
 import { context, passthrough } from '../lib/hook-output.mjs';
-import { readStdin, output, safeHookMain } from '../lib/utils.mjs';
+import { readStdin, output, safeHookMain, isDirectInvocation } from '../lib/utils.mjs';
 
 const TABLE = new URL('./error-hints.json', import.meta.url);
 
@@ -44,7 +44,7 @@ export async function run(data) {
   }
 }
 
-if (!globalThis.__HOOK_ORCHESTRATOR__) {
+if (!globalThis.__HOOK_ORCHESTRATOR__ && isDirectInvocation(import.meta.url)) {
   safeHookMain(async () => {
     const data = await readStdin();
     return output(await run(data));
