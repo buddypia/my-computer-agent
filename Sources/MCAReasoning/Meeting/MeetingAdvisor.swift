@@ -92,7 +92,7 @@ public actor MeetingAdvisor {
         transcript: MeetingTranscript,
         notes: MeetingNotes,
         now: Date
-    ) async -> ReplyGate? {
+    ) async throws -> ReplyGate? {
         guard let decisionClient else { return nil }
         let talk = transcript.tail(seconds: 120, characters: 3500, now: now)
         guard !talk.isEmpty else { return ReplyGate(shouldReply: false, refersToScreen: false) }
@@ -117,11 +117,16 @@ public actor MeetingAdvisor {
         let response: TypeSafeClient.EvaluationResponse
         do {
             response = try await decisionClient.evaluate(request: request)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
+            try Task.checkCancellation()
             return nil
         }
         guard let needsReply = response.answers["needs_reply"]?.noul,
-              let refers = response.answers["refers_to_screen"]?.noul else {
+              needsReply.isFinite,
+              let refers = response.answers["refers_to_screen"]?.noul,
+              refers.isFinite else {
             return nil
         }
         return ReplyGate(shouldReply: needsReply >= 0.45, refersToScreen: refers >= 0.55)
@@ -163,7 +168,7 @@ public actor MeetingAdvisor {
             let work = Task {
                 do {
                     if case .replyIfNeeded = request, !skipDecisionGate, self.decisionClient != nil {
-                        let gate = await self.evaluateReplyNeed(transcript: transcript, notes: notes, now: now)
+                        let gate = try await self.evaluateReplyNeed(transcript: transcript, notes: notes, now: now)
                         try Task.checkCancellation()
                         if let gate, !gate.shouldReply {
                             continuation.finish()
@@ -201,7 +206,7 @@ public actor MeetingAdvisor {
             )
             do {
                 let gateResponse = try await decisionClient.evaluate(request: gateRequest)
-                if let prob = gateResponse.answers["has_unfamiliar_term"]?.noul, prob < 0.55 {
+                if let prob = gateResponse.answers["has_unfamiliar_term"]?.noul, prob.isFinite, prob < 0.55 {
                     return nil
                 }
             } catch is CancellationError {

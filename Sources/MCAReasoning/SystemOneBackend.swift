@@ -32,7 +32,10 @@ public enum SystemOneBackend {
     ) -> any TypeSafeEvaluating {
         let gemmaModel = model ?? environment["MCA_EMBEDDING_GEMMA_MODEL"]
         let credentials = CredentialStore(environment: environment, secrets: secrets)
-        switch environment["MCA_SYSTEM_ONE"]?.lowercased() {
+        let normalizedOverride = environment["MCA_SYSTEM_ONE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch normalizedOverride {
         case "gemini", GeminiDecisionClient.model: return GeminiDecisionClient.configured(credentials: credentials)
         case "typesafe": return TypeSafeClient.configured(credentials: credentials)
         case "clef": return CloudflareClefClient(model: .clef)
@@ -40,13 +43,15 @@ public enum SystemOneBackend {
         case "embeddinggemma", "embeddinggemma2", "gemma", "local":
             return EmbeddingGemmaClient(model: gemmaModel, environment: environment)
         case "offline": return Offline()
-        default:
+        case nil, "":
             let localGemma = EmbeddingGemmaClient(model: gemmaModel, environment: environment)
             if localGemma.isConfigured { return localGemma }
             let gemini = GeminiDecisionClient.configured(credentials: credentials)
             if gemini.hasKey { return gemini }
             let typeSafe = TypeSafeClient.configured(credentials: credentials)
             return typeSafe.hasKey ? typeSafe : Offline()
+        default:
+            return Offline()
         }
     }
 
@@ -72,9 +77,11 @@ public enum SystemOneBackend {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> (any TypeSafeEvaluating)? {
         guard let apiKey, !apiKey.isEmpty else { return nil }
-        if let override = environment["MCA_SYSTEM_ONE"]?.lowercased(), !override.isEmpty {
+        if let override = environment["MCA_SYSTEM_ONE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !override.isEmpty {
             guard override == "gemini" || override == GeminiDecisionClient.model else { return nil }
-        } else if environment["MCA_EMBEDDING_GEMMA_URL"] != nil {
+        } else if let url = environment["MCA_EMBEDDING_GEMMA_URL"],
+                  !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return nil
         }
         return GeminiDecisionClient(apiKey: apiKey)

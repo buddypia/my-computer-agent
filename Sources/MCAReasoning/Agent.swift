@@ -149,13 +149,13 @@ public actor Agent {
         return router.blockedReason(for: .triage)
     }
 
-    static func decisionImageDataURL(for attachment: ImageAttachment) -> String {
-        if let source = CGImageSourceCreateWithData(attachment.data as CFData, nil),
-           let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
-           let jpeg = ImageEncoder.jpeg(cgImage, maximumDimension: 768, quality: 0.6) {
-            return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
+    static func decisionImageDataURL(for attachment: ImageAttachment) -> String? {
+        guard let source = CGImageSourceCreateWithData(attachment.data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let jpeg = ImageEncoder.jpeg(cgImage, maximumDimension: 768, quality: 0.6) else {
+            return nil
         }
-        return "data:\(attachment.mimeType);base64,\(attachment.data.base64EncodedString())"
+        return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
     }
 
     /// Changes the language of everything written from here on.
@@ -214,6 +214,7 @@ public actor Agent {
             do {
                 let response = try await client.evaluate(request: request)
                 if let probRaw = response.answers["should_interrupt"]?.noul,
+                   probRaw.isFinite,
                    let category = response.answers["category"]?.choice {
                     lastTriagedNewestID = newestID
                     let prob = Double(probRaw)
@@ -906,41 +907,48 @@ public actor Agent {
         let task: AgentTask = screenshot == nil ? .classify : .vision
         if let client = activeDecisionClient(for: task),
            screenshot == nil || client.acceptsImages {
-            let images = screenshot.map { [Self.decisionImageDataURL(for: $0)] }
-            let request = TypeSafeClient.EvaluationRequest(
-                state: .dictionary([
-                    "role_objective": .string(effectivePrompt),
-                    "target": .string(originTarget ?? "active window"),
-                    "screen_text": .string(context.isEmpty ? "(none)" : String(context.prefix(4000))),
-                    "already_given": .string(alreadySaid),
-                ]),
-                questions: [
-                    "should_advise": TypeSafeClient.QuestionPayload(
-                        type: "noul",
-                        instructions: "According to role_objective, is there something concrete, notable, and newly worth telling the user right now in screen_text or the attached screenshot (such as an unfixed error, concrete mistake, risk, or direct match to the objective)? Answer no for ordinary work, nothing notable, or when uncertain."
-                    ),
-                    "repeats_previous": TypeSafeClient.QuestionPayload(
-                        type: "noul",
-                        instructions: "Would advising on what is currently shown merely repeat, restate, or slightly reword something already listed in already_given?"
-                    ),
-                ],
-                images: images
-            )
-            do {
-                let response = try await client.evaluate(request: request)
-                if let shouldAdvise = response.answers["should_advise"]?.noul,
-                   let repeats = response.answers["repeats_previous"]?.noul {
-                    if shouldAdvise < 0.55 || repeats >= 0.70 {
-                        return nil
+            let encodedImage = screenshot.flatMap { Self.decisionImageDataURL(for: $0) }
+            if screenshot == nil || encodedImage != nil {
+                let images = encodedImage.map { [$0] }
+                let request = TypeSafeClient.EvaluationRequest(
+                    state: .dictionary([
+                        "role_objective": .string(effectivePrompt),
+                        "target": .string(originTarget ?? "active window"),
+                        "screen_text": .string(context.isEmpty ? "(none)" : String(context.prefix(4000))),
+                        "already_given": .string(alreadySaid),
+                    ]),
+                    questions: [
+                        "should_advise": TypeSafeClient.QuestionPayload(
+                            type: "noul",
+                            instructions: "According to role_objective, is there something concrete, notable, and newly worth telling the user right now in screen_text or the attached screenshot (such as an unfixed error, concrete mistake, risk, or direct match to the objective)? Answer no for ordinary work, nothing notable, or when uncertain."
+                        ),
+                        "repeats_previous": TypeSafeClient.QuestionPayload(
+                            type: "noul",
+                            instructions: "Would advising on what is currently shown merely repeat, restate, or slightly reword something already listed in already_given?"
+                        ),
+                    ],
+                    images: images
+                )
+                do {
+                    let response = try await client.evaluate(request: request)
+                    if let shouldAdvise = response.answers["should_advise"]?.noul,
+                       shouldAdvise.isFinite,
+                       let repeats = response.answers["repeats_previous"]?.noul,
+                       repeats.isFinite {
+                        if shouldAdvise < 0.55 || repeats >= 0.70 {
+                            return nil
+                        }
+                    } else {
+                        log.warning("Decision screen-watch gate missing required answers; falling back to router.")
                     }
-                } else {
-                    log.warning("Decision screen-watch gate missing required answers; falling back to router.")
+                } catch {
+                    if error is CancellationError || Task.isCancelled {
+                        throw CancellationError()
+                    }
+                    log.warning("Decision screen-watch gate failed (\(error.localizedDescription, privacy: .public)); falling back to router.")
                 }
-            } catch {
-                if error is CancellationError || Task.isCancelled {
-                    throw CancellationError()
-                }
-                log.warning("Decision screen-watch gate failed (\(error.localizedDescription, privacy: .public)); falling back to router.")
+            } else {
+                log.warning("Decision screen-watch screenshot resize failed; falling back to router.")
             }
         }
 

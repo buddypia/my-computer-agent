@@ -213,7 +213,7 @@ struct MeetingAdvisorTests {
                 ])
             }
         )
-        #expect(await noReply.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now)
+        #expect(try await noReply.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now)
             == MeetingAdvisor.ReplyGate(shouldReply: false, refersToScreen: false))
 
         let screenModel = ScriptedModel([text("確認してお返事します。")])
@@ -228,7 +228,7 @@ struct MeetingAdvisorTests {
                 ])
             }
         )
-        #expect(await yesScreen.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now)
+        #expect(try await yesScreen.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now)
             == MeetingAdvisor.ReplyGate(shouldReply: true, refersToScreen: true))
 
         let failing = MeetingAdvisor(
@@ -237,7 +237,7 @@ struct MeetingAdvisorTests {
             language: .japanese,
             decisionClient: MockDecision { _ in throw OperatorFailure.offline("down") }
         )
-        #expect(await failing.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+        #expect(try await failing.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
 
         let missingAnswer = MeetingAdvisor(
             model: ScriptedModel([text("fallback")]),
@@ -249,7 +249,7 @@ struct MeetingAdvisorTests {
                 ])
             }
         )
-        #expect(await missingAnswer.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+        #expect(try await missingAnswer.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
 
         // 2. advise(.replyIfNeeded) suppresses OperatorModel when gate says false.
         let suppressedModel = ScriptedModel([text("should not run")])
@@ -339,5 +339,98 @@ struct MeetingAdvisorTests {
         #expect(try await termMissingAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now)
             == MeetingTerm(term: "冪等性", explanation: "何度しても同じ結果"))
         #expect(termMissingModel.requests.count == 1)
+
+        // 5. CancellationError propagates from evaluateReplyNeed and unfamiliarTerm, and NaN returns nil.
+        let cancelReplyAdvisor = MeetingAdvisor(
+            model: ScriptedModel([text("should not run")]),
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in throw CancellationError() }
+        )
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelReplyAdvisor.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now)
+        }
+
+        let nanReplyAdvisor = MeetingAdvisor(
+            model: ScriptedModel([text("fallback")]),
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "needs_reply": .init(type: "noul", noul: .nan),
+                    "refers_to_screen": .init(type: "noul", noul: 0.2),
+                ])
+            }
+        )
+        #expect(try await nanReplyAdvisor.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+
+        let nanScreenAdvisor = MeetingAdvisor(
+            model: ScriptedModel([text("fallback")]),
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in
+                .init(model: "gemini-decision-2", answers: [
+                    "needs_reply": .init(type: "noul", noul: 0.8),
+                    "refers_to_screen": .init(type: "noul", noul: .nan),
+                ])
+            }
+        )
+        #expect(try await nanScreenAdvisor.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+
+        // Non-finite (+/-infinity) probabilities return nil from evaluateReplyNeed and do not suppress unfamiliarTerm.
+        for badProb in [Double.infinity, -Double.infinity] {
+            let infReplyAdvisor = MeetingAdvisor(
+                model: ScriptedModel([text("fallback")]),
+                profile: profile,
+                language: .japanese,
+                decisionClient: MockDecision { _ in
+                    .init(model: "gemini-decision-2", answers: [
+                        "needs_reply": .init(type: "noul", noul: Float(badProb)),
+                        "refers_to_screen": .init(type: "noul", noul: 0.2),
+                    ])
+                }
+            )
+            #expect(try await infReplyAdvisor.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+
+            let infScreenAdvisor = MeetingAdvisor(
+                model: ScriptedModel([text("fallback")]),
+                profile: profile,
+                language: .japanese,
+                decisionClient: MockDecision { _ in
+                    .init(model: "gemini-decision-2", answers: [
+                        "needs_reply": .init(type: "noul", noul: 0.8),
+                        "refers_to_screen": .init(type: "noul", noul: Float(badProb)),
+                    ])
+                }
+            )
+            #expect(try await infScreenAdvisor.evaluateReplyNeed(transcript: transcript(), notes: MeetingNotes(), now: now) == nil)
+
+            let infTermModel = ScriptedModel([call("report_term", #"{"term":"冪等性","explanation":"何度しても同じ結果"}"#)])
+            let infTermAdvisor = MeetingAdvisor(
+                model: infTermModel,
+                profile: profile,
+                language: .japanese,
+                decisionClient: MockDecision { _ in
+                    .init(model: "gemini-decision-2", answers: [
+                        "has_unfamiliar_term": .init(type: "noul", noul: Float(badProb)),
+                    ])
+                }
+            )
+            #expect(try await infTermAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now)
+                == MeetingTerm(term: "冪等性", explanation: "何度しても同じ結果"))
+            #expect(infTermModel.requests.count == 1)
+        }
+
+        let cancelTermModel = ScriptedModel([call("report_term", #"{"term":"冪等性","explanation":"x"}"#)])
+        let cancelTermAdvisor = MeetingAdvisor(
+            model: cancelTermModel,
+            profile: profile,
+            language: .japanese,
+            decisionClient: MockDecision { _ in throw CancellationError() }
+        )
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelTermAdvisor.unfamiliarTerm(in: transcript(), excluding: [], now: now)
+        }
+        #expect(cancelTermModel.requests.isEmpty)
     }
 }

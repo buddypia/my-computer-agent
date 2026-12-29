@@ -46,7 +46,6 @@ const TEST_DECL = /@Test\b/g;
 // `ConditionTrait` catches a custom trait that wraps `.enabled(if:)` in another file (INC-005).
 // `TestScoping` / `provideScope` catch a trait that can decide not to run the body at all.
 const DISABLED = /\.disabled\b|\.enabled\s*[({]|\bConditionTrait\b|\bTestScoping\b|\bprovideScope\b|\bwithKnownIssue\b|\bXCTSkip\w*\s*\(/g;
-const EMPTY_ARGS = /\barguments\s*:\s*(?:\[\s*\]|\[\s*:\s*\]|\[[\w.<>, ]+\]\s*\(\s*\)|EmptyCollection\b|Array\s*<[^>]*>\s*\(\s*\))/g;
 // Platform/toolchain conditions are legitimate in tests; anything else can be a switch-off.
 const BENIGN_IF = /^#(?:if|elseif)\s*!?\s*(?:os|canImport|swift|compiler|arch|targetEnvironment|DEBUG\b)/;
 
@@ -230,6 +229,217 @@ export function stripInactiveRegions(code) {
   return out.join('\n');
 }
 
+const GENERIC_TYPE_BEFORE_ANGLE = /(?:^|[^A-Za-z0-9_])(?:Swift\s*\.\s*)?(?:Dictionary|Array|Set|EmptyCollection|ContiguousArray|ArraySlice|AnyCollection|Optional|Result)$/;
+const EMPTY_GENERIC_TYPE_RE = /^(EmptyCollection|Array|Set|Dictionary|ContiguousArray|ArraySlice|AnyCollection)(?!\w)(?:\s*(<))?/;
+
+function findMatchingAngle(s, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '<') depth += 1;
+    else if (ch === '>') {
+      depth -= 1;
+      if (depth === 0) return i;
+    } else if (ch === ';' || (ch === '&' && s[i + 1] === '&') || (ch === '|' && s[i + 1] === '|')) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+function findMatchingBracket(s, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelArgs(body) {
+  const parts = [];
+  let start = 0;
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let angleEnd = -1;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (i <= angleEnd) continue;
+    if (ch === '(') paren += 1;
+    else if (ch === ')') paren = Math.max(0, paren - 1);
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket = Math.max(0, bracket - 1);
+    else if (ch === '{') brace += 1;
+    else if (ch === '}') brace = Math.max(0, brace - 1);
+    else if (ch === '<') {
+      const before = body.slice(0, i).trimEnd();
+      if (GENERIC_TYPE_BEFORE_ANGLE.test(before)) {
+        const end = findMatchingAngle(body, i);
+        if (end !== -1 && /^\s*[.(]/.test(body.slice(end + 1))) angleEnd = end;
+      }
+    } else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  const tail = body.slice(start);
+  if (tail.trim() || parts.length > 0) parts.push(tail);
+  return parts;
+}
+
+function stripOuterParens(expr) {
+  let s = String(expr ?? '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let wrapsAll = true;
+    for (let i = 0; i < s.length; i += 1) {
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') depth -= 1;
+      if (depth === 0 && i < s.length - 1) {
+        wrapsAll = false;
+        break;
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function findMatchingParen(s, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function isEmptyInitCall(rest) {
+  const callRest = String(rest ?? '').replace(/^\.\s*init\b/, '').trim();
+  if (!callRest.startsWith('(')) return false;
+  const closeIdx = findMatchingParen(callRest, 0);
+  if (closeIdx !== callRest.length - 1) return false;
+  const inner = callRest.slice(1, closeIdx).trim();
+  if (inner === '') return true;
+  if (/^(?:dictionaryLiteral|arrayLiteral)\s*:\s*$/.test(inner)) return true;
+  if (/^minimumCapacity\s*:\s*[^,]+$/.test(inner)) return true;
+  const ukwv = /^uniqueKeysWithValues\s*:\s*(.+)$/.exec(inner);
+  if (ukwv && isEmptyCollectionExpr(ukwv[1])) return true;
+  const args = splitTopLevelArgs(inner);
+  if (args.length === 2 && /^\s*repeating\s*:/.test(args[0]) && /^\s*count\s*:\s*0\s*$/.test(args[1])) {
+    return true;
+  }
+  return isEmptyCollectionExpr(inner);
+}
+
+function isEmptyBracketOrGenericExpr(expr) {
+  let s = expr;
+  if (/^\[\s*:?\s*\]$/.test(s)) return true;
+  while (s.startsWith('(')) {
+    const pClose = findMatchingParen(s, 0);
+    if (pClose > 0 && pClose < s.length - 1) {
+      s = s.slice(1, pClose).trim() + s.slice(pClose + 1);
+    } else {
+      break;
+    }
+  }
+  if (s.startsWith('[')) {
+    const closeIdx = findMatchingBracket(s, 0);
+    if (closeIdx === -1) return false;
+    const inner = s.slice(1, closeIdx);
+    const rest = s.slice(closeIdx + 1).trim();
+    if (!isEmptyInitCall(rest)) return false;
+    return (
+      inner.trim().length > 0 &&
+      /^[\w.<>,:\s?[\]&()!\->]+$/.test(inner) &&
+      !/\[\s*\]/.test(inner) &&
+      !/^\s*\d/.test(inner) &&
+      !/(?:^|[\s,:(\[])(?:\d+|true|false|nil)(?=$|[\s,:)\]])/.test(inner)
+    );
+  }
+  const noMod = s.replace(/^Swift\s*\.\s*/, '');
+  const m = EMPTY_GENERIC_TYPE_RE.exec(noMod);
+  if (!m) return false;
+  const typeName = m[1];
+  const hasAngle = Boolean(m[2]);
+  let rest;
+  if (hasAngle) {
+    const ltIdx = m[0].length - 1;
+    const closeIdx = findMatchingAngle(noMod, ltIdx);
+    if (closeIdx === -1) return false;
+    rest = noMod.slice(closeIdx + 1).trim();
+  } else {
+    rest = noMod.slice(typeName.length).trim();
+  }
+  return typeName === 'EmptyCollection' ? (rest === '' || isEmptyInitCall(rest)) : isEmptyInitCall(rest);
+}
+
+function isEmptyCollectionExpr(expr) {
+  const s = stripOuterParens(expr);
+  if (!s) return false;
+  const zipMatch = /^(?:Swift\s*\.\s*)?zip\s*\(/.exec(s);
+  if (zipMatch && s.endsWith(')')) {
+    const openIdx = zipMatch[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < s.length; i += 1) {
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') {
+        depth -= 1;
+        if (depth === 0) { closeIdx = i; break; }
+      }
+    }
+    if (closeIdx === s.length - 1) {
+      const inner = s.slice(openIdx + 1, closeIdx);
+      return splitTopLevelArgs(inner).some((arg) => isEmptyCollectionExpr(arg));
+    }
+  }
+  return isEmptyBracketOrGenericExpr(s);
+}
+
+/**
+ * Counts empty collection arguments passed to `@Test(... arguments: ...)` attributes only,
+ * ignoring unrelated calls such as `BrowserAction(..., arguments: [])`.
+ */
+function countEmptyTestArguments(active) {
+  let count = 0;
+  const attrRe = /@Test\s*\(/g;
+  let m;
+  while ((m = attrRe.exec(active))) {
+    const openIdx = m.index + m[0].length - 1;
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < active.length; i += 1) {
+      if (active[i] === '(') depth += 1;
+      else if (active[i] === ')') {
+        depth -= 1;
+        if (depth === 0) { closeIdx = i; break; }
+      }
+    }
+    const body = closeIdx === -1 ? active.slice(openIdx + 1) : active.slice(openIdx + 1, closeIdx);
+    const args = splitTopLevelArgs(body);
+    const argStart = args.findIndex((a) => /^\s*arguments\s*:/.test(a));
+    if (argStart === -1) continue;
+    for (let i = argStart; i < args.length; i += 1) {
+      const expr = i === argStart ? args[i].replace(/^\s*arguments\s*:/, '') : args[i];
+      if (isEmptyCollectionExpr(expr)) count += 1;
+    }
+    if (closeIdx === -1) break;
+    attrRe.lastIndex = closeIdx + 1;
+  }
+  return count;
+}
+
 const EMPTY = Object.freeze({ asserts: 0, tests: 0, disabled: 0, emptyArgs: 0, customIf: 0 });
 
 export function measure(text) {
@@ -241,7 +451,13 @@ export function measure(text) {
     .split('\n')
     .map((l) => l.trim())
     .filter((l) => /^#(?:if|elseif)\b/.test(l) && !BENIGN_IF.test(l)).length;
-  return { asserts: count(ASSERT), tests: count(TEST_DECL), disabled: count(DISABLED), emptyArgs: count(EMPTY_ARGS), customIf };
+  return {
+    asserts: count(ASSERT),
+    tests: count(TEST_DECL),
+    disabled: count(DISABLED),
+    emptyArgs: countEmptyTestArguments(active),
+    customIf,
+  };
 }
 
 /**

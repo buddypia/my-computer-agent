@@ -1707,6 +1707,137 @@ struct ProactiveTriageDedupeTests {
         await #expect(throws: LanguageModelError.self) {
             _ = try await fallbackAgent.advise(screenshot: shot, context: "code", recentAdvice: [])
         }
+
+        // Non-Gemini primary on .vision skips GeminiDecisionClient even when Gemini is a fallback.
+        let geminiAdviseCalls = StepCounter()
+        let geminiAdviseClient = GeminiDecisionClient(apiKey: "g") { _ in
+            _ = geminiAdviseCalls.increment()
+            let body = #"{"answers":{"should_advise":{"type":"noul","noul":0.0,"confidence":0.95},"repeats_previous":{"type":"noul","noul":1.0,"confidence":0.95}}}"#
+            return (Data(body.utf8), HTTPURLResponse(
+                url: URL(string: "https://generativelanguage.googleapis.com/v1beta/decisions")!,
+                statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let nonGeminiVisionRouter = ModelRouter(
+            policy: RoutingPolicy(
+                routes: [.vision: ModelRef(provider: "mock", model: "primary")],
+                fallbacks: [.vision: [ModelRef(provider: "gemini", model: "gemini-helium")]]
+            ),
+            credentials: .empty,
+            customResolver: { _ in executor }
+        )
+        let skippedGeminiAdviseAgent = Agent(
+            router: nonGeminiVisionRouter, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: geminiAdviseClient)
+        let prevCalls = routerCalls.value
+        #expect(try await skippedGeminiAdviseAgent.advise(screenshot: shot, context: "code", recentAdvice: [])?.title == "Syntax error")
+        #expect(geminiAdviseCalls.value == 0)
+        #expect(routerCalls.value == prevCalls + 1)
+
+        // Invalid screenshot bytes fail decisionImageDataURL resize and skip the decision gate cleanly.
+        let invalidShot = ImageAttachment(data: Data("not-an-image".utf8), mimeType: "image/png")
+        #expect(Agent.decisionImageDataURL(for: invalidShot) == nil)
+        let invalidBox = RequestBox()
+        let invalidShotAgent = Agent(
+            router: router, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: MockDecision(acceptsImages: true) { req in
+                invalidBox.append(req)
+                return .init(model: "gemini-decision-2", answers: [
+                    "should_advise": .init(type: "noul", noul: 0.0),
+                    "repeats_previous": .init(type: "noul", noul: 1.0),
+                ])
+            })
+        let beforeInvalid = routerCalls.value
+        #expect(try await invalidShotAgent.advise(screenshot: invalidShot, context: "code", recentAdvice: [])?.title == "Syntax error")
+        #expect(invalidBox.all.isEmpty)
+        #expect(routerCalls.value == beforeInvalid + 1)
+
+        // CancellationError from decision client is propagated without calling router.
+        let cancelAgent = Agent(
+            router: router, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: MockDecision(acceptsImages: true) { _ in throw CancellationError() })
+        let beforeCancel = routerCalls.value
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelAgent.advise(screenshot: shot, context: "code", recentAdvice: [])
+        }
+        #expect(routerCalls.value == beforeCancel)
+    }
+
+    @Test("triageBlockedReason, elaborate empty-headline failure, and triage CancellationError")
+    func triageBlockedElaborateAndCancellation() async throws {
+        struct MockDecision: TypeSafeEvaluating {
+            var handler: @Sendable (TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse
+            func evaluate(request: TypeSafeClient.EvaluationRequest) async throws -> TypeSafeClient.EvaluationResponse {
+                try await handler(request)
+            }
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("triage-block-\(UUID().uuidString).sqlite3")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = try SQLiteContextStore(url: url)
+
+        let routerCalls = StepCounter()
+        let failingExecutor = MockScriptedExecutor { _, _ in
+            _ = routerCalls.increment()
+            throw LanguageModelError.transport("down")
+        }
+        // Empty credentials with a remote provider for .triage (blocked), usable mock for .classify.
+        let classifyOnlyRouter = ModelRouter(
+            policy: RoutingPolicy(routes: [
+                .triage: ModelRef(provider: "openai-compatible", model: "missing-key"),
+                .classify: ModelRef(provider: "mock", model: "ok"),
+            ]),
+            credentials: .empty,
+            customResolver: { ref in ref.provider == "mock" ? failingExecutor : nil }
+        )
+        let nonGeminiClient = MockDecision { _ in throw CancellationError() }
+        let agentWithNonGemini = Agent(
+            router: classifyOnlyRouter, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: nonGeminiClient)
+        #expect(await agentWithNonGemini.triageBlockedReason() == nil)
+
+        // When both .triage and .classify are blocked, non-Gemini client reports blocked.
+        let bothBlockedRouter = ModelRouter(
+            policy: RoutingPolicy(routes: [
+                .triage: ModelRef(provider: "openai-compatible", model: "missing-key"),
+                .classify: ModelRef(provider: "openai-compatible", model: "missing-key"),
+            ]),
+            credentials: .empty,
+            customResolver: { _ in nil }
+        )
+        let agentBothBlocked = Agent(
+            router: bothBlockedRouter, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: nonGeminiClient)
+        #expect(await agentBothBlocked.triageBlockedReason() != nil)
+
+        // GeminiDecisionClient and nil client require .triage to be unblocked.
+        let agentWithGemini = Agent(
+            router: classifyOnlyRouter, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: GeminiDecisionClient(apiKey: "g"))
+        #expect(await agentWithGemini.triageBlockedReason() != nil)
+        let agentWithoutClient = Agent(
+            router: classifyOnlyRouter, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry())
+        #expect(await agentWithoutClient.triageBlockedReason() != nil)
+
+        // CancellationError from decision triage returns .ignore without invoking router.
+        let router = ModelRouter(
+            policy: RoutingPolicy(routes: [
+                .triage: ModelRef(provider: "mock", model: "test"),
+                .classify: ModelRef(provider: "mock", model: "test"),
+            ]),
+            credentials: .empty,
+            customResolver: { _ in failingExecutor }
+        )
+        let cancelAgent = Agent(
+            router: router, store: store, tools: ToolRegistry(tools: []), health: HealthRegistry(),
+            decisionClient: nonGeminiClient)
+        let cancelledDecision = await cancelAgent.triage([screen("cancel me", at: 1)])
+        #expect(!cancelledDecision.shouldInterrupt)
+        #expect(routerCalls.value == 0)
+
+        // elaborate returns nil instead of an empty-title card when headline is empty and router fails.
+        let emptyHeadlineDecision = TriageDecision(shouldInterrupt: true, headline: "", category: "error", confidence: 0.9)
+        let card = await cancelAgent.elaborate(emptyHeadlineDecision, observations: [screen("boom", at: 2)])
+        #expect(card == nil)
+        #expect(routerCalls.value == 1)
     }
 }
 

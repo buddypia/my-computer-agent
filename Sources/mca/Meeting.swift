@@ -232,7 +232,14 @@ final class Meeting {
     private func suggest(for line: MeetingLine) {
         suggesting?.cancel()
         suggesting = Task {
-            let gate = await advisor.evaluateReplyNeed(transcript: transcript, notes: notes, now: Date())
+            let gate: MeetingAdvisor.ReplyGate?
+            do {
+                gate = try await advisor.evaluateReplyNeed(transcript: transcript, notes: notes, now: Date())
+            } catch is CancellationError {
+                return
+            } catch {
+                gate = nil
+            }
             guard !Task.isCancelled else { return }
             if let gate, !gate.shouldReply { return }
             let needsPicture = (gate?.refersToScreen ?? false) || MeetingQuestion.refersToScreen(line.text)

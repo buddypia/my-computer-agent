@@ -172,3 +172,174 @@ test('a human answer replaces a trust approval, so the ledger can record it as h
   const again = recordAnswer({ worktreeAbs: worktree, branch, stepId: 'approval', value: 'approve', evaluation: done });
   assert.match(again.error, /No steps remaining/);
 });
+
+test('direct gh pr merge targeting this repo is blocked, while help and other repos pass', async () => {
+  const saved = process.env.CLAUDE_PROJECT_DIR;
+  const repoDir = join(root, 'fake-repo');
+  const gitDir = join(repoDir, '.git');
+  mkdirSync(gitDir, { recursive: true });
+  writeFileSync(join(gitDir, 'config'), '[remote "origin"]\n\turl = https://github.com/buddypia/my-computer-agent.git\n');
+  process.env.CLAUDE_PROJECT_DIR = repoDir;
+  const runGuard = async (command, cwd = repoDir, extra = {}) => {
+    const out = await guard({ tool_name: 'Bash', cwd, tool_input: { command }, ...extra });
+    return out;
+  };
+  const isDenied = (out) => out?.hookSpecificOutput?.permissionDecision === 'deny';
+
+  try {
+    // Blocked invocations targeting this repo (or unresolved target, fail-closed).
+    for (const cmd of [
+      'gh pr merge 91 --squash',
+      'FOO=1 gh pr merge 91',
+      'true && gh pr merge 91',
+      `env -C ${repoDir} gh pr merge 91`,
+      'env -- gh pr merge 91',
+      `cd ${join(repoDir, '.worktrees', 'fix', 'a')} && gh pr merge 91`,
+      `cd ${root} && env -C fake-repo gh pr merge 91`,
+      'cd /tmp/other-repo && gh pr merge 91 -R buddypia/my-computer-agent',
+      'env -C /tmp/other-repo gh pr merge 91 --repo buddypia/my-computer-agent',
+      'cd /tmp/other-repo || gh pr merge 91',
+      'cd /tmp/other-repo | gh pr merge 91',
+      'cd /tmp/other-repo & gh pr merge 91',
+      'cd /tmp/other-repo && GH_REPO=buddypia/my-computer-agent gh pr merge 91',
+      'env -C /tmp/other-repo GH_REPO=buddypia/my-computer-agent gh pr merge 91',
+      'export GH_REPO=buddypia/my-computer-agent; cd /tmp/other-repo && gh pr merge 91',
+      'env -uFOO gh pr merge 91',
+      'env -S "gh pr merge 91"',
+      'cd /nonexistent; gh pr merge 91',
+      'false && cd /tmp/other-repo; gh pr merge 91',
+      'true || cd /tmp/other-repo; gh pr merge 91',
+      'true || cd /tmp/other-repo && gh pr merge 91',
+      'if false; then cd /tmp/other-repo; fi; gh pr merge 91',
+      'cd /nonexistent && cd /tmp/other-repo || gh pr merge 91',
+      'command gh pr merge 91',
+      'exec gh pr merge 91',
+      'nohup gh pr merge 91',
+      'time gh pr merge 91',
+      'if true; then gh pr merge 91; fi',
+      'for i in 1; do gh pr merge 91; done',
+      '>/dev/null gh pr merge 91',
+      '2>&1 gh pr merge 91',
+      'echo `gh pr merge 91`',
+      'echo "$(gh pr merge 91)"',
+      'X="$(gh pr merge 91)"',
+      'echo "$(cd /tmp/other-repo && gh pr merge 91 -R buddypia/my-computer-agent)"',
+      'echo "`echo hi` $(gh pr merge 91)"',
+      "echo \"$(bash -c 'gh pr merge 91')\"",
+      'cd /tmp && cd ~/dev/buddypia/my-computer-agent && gh pr merge 91',
+      'env -C ~/dev/buddypia/my-computer-agent gh pr merge 91',
+      `cd /tmp/other-repo && command cd ${repoDir} && gh pr merge 91`,
+      `cd /tmp/other-repo && builtin cd ${repoDir} && gh pr merge 91`,
+      `cd /tmp/other-repo && eval "cd ${repoDir}" && gh pr merge 91`,
+      'env -iS "gh pr merge 91"',
+      `env -iC ${repoDir} gh pr merge 91`,
+      'env -C /tmp/other-repo -S "GH_REPO=buddypia/my-computer-agent" gh pr merge 91',
+      'CMD="gh pr merge 91"; eval "$CMD"',
+      'timeout 10 gh pr merge 91',
+      'sudo gh pr merge 91',
+      'nice -n 5 gh pr merge 91',
+      'bash -c "gh pr merge 91"',
+      'eval "gh pr merge 91"',
+      `cd /tmp/other-repo && pushd ${repoDir} && gh pr merge 91`,
+      'R=other/repo; unset R; gh pr merge 91 -R "$R"',
+      "R=other/repo; gh pr merge 91 -R '$R'",
+      `{ cd ${repoDir}; } && gh pr merge 91`,
+      '(cd /tmp/other-repo && gh pr merge 10) && gh pr merge 91',
+      '(gh pr merge 91)',
+      '{ gh pr merge 91; }',
+      'gh pr merge 91 -R buddypia/my-computer-agent',
+      'gh -R buddypia/my-computer-agent pr merge 91',
+      'gh pr -R git@github.com:buddypia/my-computer-agent merge 91',
+      'gh pr merge 91 --body "a -R other/repo b"',
+      'gh pr merge 91 --body "see -h for details"',
+      'gh pr merge 91 --body "see --help text"',
+      'gh pr merge 91 # --help',
+      'gh pr merge 91 # -R other/repo',
+      'env -C "$REPO" gh pr merge 91',
+      'env -C /tmp/other-repo gh pr merge 10 && gh pr merge 91',
+    ]) {
+      const cwd = cmd.startsWith(`cd ${root} &&`) || cmd.startsWith(`{ cd ${repoDir}; }`) ? '/tmp' : repoDir;
+      const out = await runGuard(cmd, cwd);
+      assert.equal(isDenied(out), true, `expected deny for: ${cmd}, got ${JSON.stringify(out)}`);
+      assert.match(JSON.stringify(out), /ship-worktree/, cmd);
+    }
+
+    // Linked worktree (`.git` file + `commondir`) resolves origin slug and protects main checkout too.
+    const wtDir = join(root, 'linked-wt');
+    const wtGitDir = join(gitDir, 'worktrees', 'linked-wt');
+    mkdirSync(wtDir, { recursive: true });
+    mkdirSync(wtGitDir, { recursive: true });
+    writeFileSync(join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`);
+    writeFileSync(join(wtGitDir, 'commondir'), '../..\n');
+    process.env.CLAUDE_PROJECT_DIR = wtDir;
+    assert.equal(
+      isDenied(await runGuard('cd /tmp/other-repo && gh pr merge 91 -R buddypia/my-computer-agent', wtDir)),
+      true,
+      'linked worktree must still block -R matching origin',
+    );
+    assert.equal(
+      isDenied(await runGuard(`cd ${repoDir} && gh pr merge 91`, wtDir)),
+      true,
+      'linked worktree must still protect main checkout via cd',
+    );
+    assert.equal(
+      isDenied(await runGuard(`env -C ${repoDir} gh pr merge 91`, wtDir)),
+      true,
+      'linked worktree must still protect main checkout via env -C',
+    );
+    assert.equal(
+      isDenied(await runGuard('gh pr merge 10 -R other/repo', wtDir)),
+      false,
+      'linked worktree must allow -R targeting another repo',
+    );
+    process.env.CLAUDE_PROJECT_DIR = repoDir;
+    assert.equal(
+      isDenied(await runGuard(`cd ${wtDir} && gh pr merge 91`, repoDir)),
+      true,
+      'main checkout must still protect external linked worktree via cd',
+    );
+    assert.equal(
+      isDenied(await runGuard(`env -C ${wtDir} gh pr merge 91`, repoDir)),
+      true,
+      'main checkout must still protect external linked worktree via env -C',
+    );
+
+    // Antigravity `commandCwd` takes precedence over workspace `cwd` for relative `cd`.
+    assert.equal(
+      isDenied(await runGuard('cd sub && gh pr merge 91', '/tmp/other', { commandCwd: repoDir })),
+      true,
+      'commandCwd inside repo must deny relative cd staying inside repo',
+    );
+    assert.equal(
+      isDenied(await runGuard('cd sub && gh pr merge 10', repoDir, { commandCwd: '/tmp/other' })),
+      false,
+      'commandCwd outside repo must allow relative cd staying outside repo',
+    );
+
+    // Allowed invocations: help, non-merge, quoted/heredoc data, or explicitly targeting another repo.
+    for (const cmd of [
+      'gh pr merge --help',
+      'gh pr merge 91 -h',
+      'gh pr view 91',
+      'gh pr comment 91 --body "please merge"',
+      'echo "gh pr merge 91"',
+      'echo "$(echo ok)"',
+      'cat <<EOF\ngh pr merge 91\nEOF',
+      'env -C /tmp/other-repo gh pr merge 10',
+      'env -C=/tmp/other-repo gh pr merge 10',
+      'env -iC /tmp/other-repo gh pr merge 10',
+      'REPO=/tmp/other-repo && env -C "$REPO" gh pr merge 10',
+      'cd /tmp/other-repo && gh pr merge 10',
+      'cd /tmp/other-repo && GH_REPO=buddypia/my-computer-agent gh pr merge 10 -R other/repo',
+      'gh pr merge 10 -R other/repo',
+      'gh -R other/repo pr merge 10',
+      'gh pr --repo https://github.com/other/repo.git merge 10 --squash',
+    ]) {
+      const out = await runGuard(cmd);
+      assert.equal(isDenied(out), false, `expected passthrough for: ${cmd}, got ${JSON.stringify(out)}`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+    else process.env.CLAUDE_PROJECT_DIR = saved;
+  }
+});
